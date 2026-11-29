@@ -1188,6 +1188,29 @@ const BLANK_MONEY_SHIP = 150; // per piece
 const BALLETI_TENANT = "t-balleti";
 const BALLETI_PRINT = 150;
 const BALLETI_SHIP = 150; // per piece, packing slips only
+
+// ─── Standard shipping rate card (set 2026-10-27) · +18% GST on shipping ───
+// Charged PER ORDER (one parcel) on packing-slip / courier-label orders. Air vs
+// Surface is chosen by the client at upload; COD vs Prepaid comes from the order
+// (bare packing slips don't carry it → assumed COD, then reconciled — a credit
+// back for any order that turns out Prepaid — when the client uploads their
+// Shopify orders export). RTO return leg = the SAME rate as the forward leg.
+// Blank Money / Balleti already bake shipping into their per-piece price, and
+// Culture Circle is billed via the POD print wallet, so none of them use this.
+export const SHIPPING_RATES = { air: { COD: 125, Prepaid: 75 }, surface: { COD: 115, Prepaid: 65 } };
+export const SHIPPING_GST = 0.18;
+export function shippingModeKey(mode) { return String(mode || "surface").toLowerCase().includes("air") ? "air" : "surface"; }
+export function shippingBase(mode, payMode) {
+  return SHIPPING_RATES[shippingModeKey(mode)][payMode === "Prepaid" ? "Prepaid" : "COD"];
+}
+// Per-order shipping incl 18% GST, rounded to paise.
+export function shipmentShipping(mode, payMode) {
+  return Math.round(shippingBase(mode, payMode) * (1 + SHIPPING_GST) * 100) / 100;
+}
+// Tenants whose per-piece price already includes shipping (handled in the SQL
+// debit trigger) must NOT also get the standard per-order shipping card.
+const SHIP_BAKED_TENANTS = [BLANK_MONEY_TENANT, BALLETI_TENANT];
+export function chargesStandardShipping(tenantId) { return !SHIP_BAKED_TENANTS.includes(tenantId); }
 // Catalog garment price by keyword (matches catalog_products starting_price).
 export function blankMoneyGarmentPrice(productName) {
   const n = (productName || "").toLowerCase();
@@ -1406,9 +1429,15 @@ export class InsufficientWalletBalanceError extends Error {
   }
 }
 
-export async function saveLabelBatch({ batchDate, files, shipments, products = [], notes }) {
+export async function saveLabelBatch({ batchDate, files, shipments, products = [], notes, shipMode = "Surface" }) {
   const { userId, tenantId } = await myTenantId();
   const date = batchDate || new Date().toISOString().slice(0, 10);
+  const chargeShip = chargesStandardShipping(tenantId);
+  const shipModeLabel = shippingModeKey(shipMode) === "air" ? "Air" : "Surface";
+  // Payment mode for an order's shipping: use what we know, else assume COD
+  // (never undercharge — reconciled to the real mode on orders-export upload).
+  const orderPayMode = (ships) => (ships.find(x => x && x.payment_mode)?.payment_mode) || "COD";
+  const payModeKnown = (ships) => ships.some(x => x && x.payment_mode);
 
   // ONE BATCH PER CLIENT ORDER. The order id the client gives us (their
   // Shopify order ref, or the reference they type on Create Order) IS our
@@ -1435,6 +1464,8 @@ export async function saveLabelBatch({ batchDate, files, shipments, products = [
     ...(s.payment_mode    ? { payment_mode: s.payment_mode } : {}),
     ...(s.cod_amount != null    ? { cod_amount: s.cod_amount } : {}),
     ...(s.shipping_mode   ? { shipping_mode: s.shipping_mode } : {}),
+    ...(s.shipping_charged_paymode ? { shipping_charged_paymode: s.shipping_charged_paymode } : {}),
+    ...(s.shipping_paymode_known != null ? { shipping_paymode_known: s.shipping_paymode_known } : {}),
     ...(s.courier_pref    ? { courier_pref: s.courier_pref } : {}),
     ...(s.weight_grams != null  ? { weight_grams: s.weight_grams } : {}),
     ...(s.declared_value != null ? { declared_value: s.declared_value } : {}),
@@ -1498,8 +1529,13 @@ export async function saveLabelBatch({ batchDate, files, shipments, products = [
   // Production is charged at UPLOAD time by a DB trigger on label_lines
   // insert. Block the whole upload only if it can't cover its total cost.
   const allLines = plans.flatMap(p => p.lines);
-  if (allLines.length > 0) {
-    const deltaCost = estimateLabelBatchCost(allLines, tenantId, priceCtx);
+  // Shipping for the gate = one charge per NEW order (existing batches were
+  // already charged shipping on their first upload).
+  const shippingDelta = chargeShip
+    ? plans.filter(p => !p.existing).reduce((s, p) => s + shipmentShipping(shipMode, orderPayMode(p.newShips)), 0)
+    : 0;
+  if (allLines.length > 0 || shippingDelta > 0) {
+    const deltaCost = estimateLabelBatchCost(allLines, tenantId, priceCtx) + shippingDelta;
     if (deltaCost > 0) {
       let confirmed = 0;
       try {
@@ -1528,6 +1564,15 @@ export async function saveLabelBatch({ batchDate, files, shipments, products = [
 
   let lastBatch = null;
   for (const p of plans) {
+    // Stamp the chosen Air/Surface mode + the shipping paymode we're charging on
+    // each new shipment, so export-reconciliation + RTO can recompute later.
+    if (chargeShip) {
+      const pm = orderPayMode(p.newShips);
+      p.newShips.forEach(s => {
+        if (s) { s.shipping_mode = shipModeLabel; s.shipping_charged_paymode = pm;
+                 s.shipping_paymode_known = payModeKnown(p.newShips); }
+      });
+    }
     const shipMetaArr = p.newShips.map(shipMetaOf);
     if (p.existing) {
       const bId = p.existing.id;
@@ -1567,6 +1612,11 @@ export async function saveLabelBatch({ batchDate, files, shipments, products = [
       if (bErr) throw bErr;
       const lineRows = p.lines.map(l => ({ id: `ll-${bId}-${crypto.randomUUID()}`, batch_id: bId, tenant_id: tenantId, product_name: l.product_name, product_key: l.product_key, size: l.size || null, qty: l.qty, design_link: l.design_link || null, order_refs: l.order_refs || [], source: l.source || uploadSource }));
       if (lineRows.length) { const { error: lErr } = await supabase.from("label_lines").insert(lineRows); if (lErr) throw lErr; }
+      // Forward SHIPPING (one charge per order/parcel) is applied server-side by
+      // the `trg_charge_batch_shipping` trigger on label_batches, which reads the
+      // shipping_mode + shipping_charged_paymode we stamped onto the shipments
+      // above (client code can't insert into wallet_debits — RLS). COD is assumed
+      // when the slip carries no payment mode, then reconciled on export upload.
       logNotification("order_upload", `New order ${p.orderCode}`,
         `${p.newShips.length} label${p.newShips.length === 1 ? "" : "s"} · ${p.units} piece${p.units === 1 ? "" : "s"}`,
         { order_code: p.orderCode, batch_id: bId, labels: p.newShips.length, units: p.units });

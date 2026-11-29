@@ -21,6 +21,7 @@ import {
   uploadDesignFile, saveClientProducts, listMyClientProducts, deleteClientProduct, updateClientProduct,
   parseLabelFiles, parsePackingSlipFiles, rollupLabelLines, saveLabelBatch, listLabelBatches, listLabelLines,
   estimateLabelBatchCost, pieceCostInclGst, lineCostBreakdown, buildPriceCtx, orderDigitising, listDigitisedDesignKeys, listMyLabelLines,
+  chargesStandardShipping, shipmentShipping, shippingBase, SHIPPING_RATES,
   signLabelFileUrl, trackingUrl, LABEL_STATUS, listWalletTxns, GST_RATE,
   listMyTickets, createTicket, addTicketMessage, setTicketStatus,
   myTenantId, fetchTenant, updateTenantBilling, updateTenantBank,
@@ -4879,6 +4880,7 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
   const [parsing, setParsing] = useState(false);
   const [parsed, setParsed] = useState(null); // { lines, shipments, fileErrors, pageCount }
   const [batchDate, setBatchDate] = useState(new Date().toISOString().slice(0, 10));
+  const [shipMode, setShipMode] = useState("Surface"); // Air | Surface — chosen per upload
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   // Owning tenant — pricing is tenant-aware (e.g. Blank Money bills
@@ -4936,9 +4938,17 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
     const missing = parsed.lines.filter(l => !l.design_link).length;
     // Shared with the saveLabelBatch enforcement — same answer at both
     // call sites, so the UI never disagrees with what the server allows.
-    const estimatedCost = estimateLabelBatchCost(parsed.lines, tenantId, priceCtx);
-    return { pieces, labels, products: parsed.lines.length, missing, estimatedCost };
-  }, [parsed, tenantId, priceCtx]);
+    const productCost = estimateLabelBatchCost(parsed.lines, tenantId, priceCtx);
+    // Shipping = one charge per distinct ORDER (one parcel). COD assumed at
+    // upload — the true COD/Prepaid resolves when the orders export is uploaded.
+    const chargeShip = chargesStandardShipping(tenantId);
+    const orders = new Set(parsed.shipments.map(s => String(s.orderRef || "").replace(/^#+/, "").trim()).filter(Boolean)).size
+                   || parsed.shipments.length;
+    const perOrderShip = chargeShip ? shipmentShipping(shipMode, "COD") : 0;
+    const shippingCost = chargeShip ? orders * perOrderShip : 0;
+    const estimatedCost = productCost + shippingCost;
+    return { pieces, labels, products: parsed.lines.length, missing, estimatedCost, productCost, shippingCost, orders, perOrderShip, chargeShip };
+  }, [parsed, tenantId, priceCtx, shipMode]);
 
   // Trigger the warning only after the wallet has loaded AND we know the
   // batch cost. Avoids flashing the alert during the first paint while
@@ -4952,7 +4962,7 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
     if (insufficient) return; // UI guard; saveLabelBatch is the real gate.
     setSaving(true); setError(null);
     try {
-      await saveLabelBatch({ batchDate, files, shipments: parsed.shipments, products: myProducts });
+      await saveLabelBatch({ batchDate, files, shipments: parsed.shipments, products: myProducts, shipMode });
       onSaved?.();
     } catch (e) {
       // Wallet-insufficient errors thrown by saveLabelBatch refresh the
@@ -4987,13 +4997,50 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
           <div style={{ fontSize: 12, color: "var(--pt-text-muted)" }}>{COPY.dropHint}</div>
         </label>
 
-        <div style={{ display: "flex", gap: 14, alignItems: "center", marginTop: 14, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 14, alignItems: "flex-start", marginTop: 14, flexWrap: "wrap" }}>
           <label style={{ fontSize: 12, color: "var(--pt-text-muted)", display: "flex", flexDirection: "column", gap: 4 }}>
             BATCH DATE
             <input type="date" value={batchDate} onChange={e => setBatchDate(e.target.value)}
               style={{ padding: "8px 10px", border: "1px solid var(--pt-border)", borderRadius: 8, background: "var(--pt-bg)", color: "var(--pt-text-strong)" }} />
           </label>
+          {chargesStandardShipping(tenantId) && (
+            <div style={{ fontSize: 12, color: "var(--pt-text-muted)", display: "flex", flexDirection: "column", gap: 4 }}>
+              SHIPPING MODE
+              <div style={{ display: "flex", gap: 6 }}>
+                {["Surface", "Air"].map(m => (
+                  <button key={m} type="button" onClick={() => setShipMode(m)}
+                    style={{ padding: "8px 16px", borderRadius: 8, cursor: "pointer", fontWeight: 700, fontSize: 13,
+                      border: "1px solid " + (shipMode === m ? "var(--pt-accent, #2563eb)" : "var(--pt-border)"),
+                      background: shipMode === m ? "var(--pt-accent, #2563eb)" : "var(--pt-bg)",
+                      color: shipMode === m ? "#fff" : "var(--pt-text-strong)" }}>
+                    {m}
+                  </button>
+                ))}
+              </div>
+              <span style={{ fontSize: 10.5 }}>
+                {shipMode} · COD ₹{shippingBase(shipMode, "COD")} / Prepaid ₹{shippingBase(shipMode, "Prepaid")} + 18% GST · per order
+              </span>
+            </div>
+          )}
         </div>
+
+        {/* Shipping charge summary — shown once the batch is parsed, so the
+            client sees the shipping bill before it's added to their wallet. */}
+        {parsed && totals?.chargeShip && totals.shippingCost > 0 && (
+          <div style={{ marginTop: 14, padding: "12px 16px", border: "1px solid var(--pt-border)", borderRadius: 10,
+                        background: "var(--pt-bg-elev, var(--pt-bg))", display: "flex", flexWrap: "wrap", gap: 18, alignItems: "center" }}>
+            <div style={{ fontSize: 11, letterSpacing: "0.12em", fontWeight: 800, color: "var(--pt-text-muted)" }}>
+              SHIPPING · {shipMode.toUpperCase()}
+            </div>
+            <div style={{ fontSize: 13 }}>
+              {totals.orders} order{totals.orders === 1 ? "" : "s"} × ₹{totals.perOrderShip.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {" "}= <b>₹{totals.shippingCost.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+            </div>
+            <div style={{ fontSize: 11, color: "var(--pt-text-muted)" }}>
+              COD rate assumed · prepaid orders are credited back when you upload your Shopify orders export.
+            </div>
+          </div>
+        )}
 
         {parsing && <div className="pt-empty" style={{ padding: 18 }}><Loader2 className="pt-spin" size={15}/> {COPY.reading}</div>}
         {error && <div style={{ marginTop: 12, color: "var(--pt-danger, #c0392b)", fontSize: 13 }}><AlertTriangle size={13}/> {error}</div>}
@@ -5356,7 +5403,7 @@ function CreateOrderPage({ myProducts = [], brandProfile, balance = 0, walletLoa
       };
       await saveLabelBatch({
         batchDate: new Date().toISOString().slice(0, 10),
-        files: [], shipments: [shipment], products: myProducts,
+        files: [], shipments: [shipment], products: myProducts, shipMode,
         notes: orderType === "bulk" ? "Bulk order (manual)" : "Manual order",
       });
       refreshBatches && refreshBatches();
