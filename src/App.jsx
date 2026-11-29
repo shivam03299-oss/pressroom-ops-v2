@@ -10,7 +10,7 @@ import {
   CreditCard, ShieldCheck, Home
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Cell, PieChart, Pie } from "recharts";
-import { supabase, fetchAll, insertRow, updateRow, deleteRow, subscribe, signIn, signOut, getSession, getProfile, fetchTenant, fetchShopifyOrders, syncShopifyOrders, updatePodStatus, listLabelBatches, listAllLabelBatchesAdmin, listLabelLines, listRtoConsumedRefs, updateLabelBatchStatus, signLabelFileUrl, listTenantsMap, listOrderInvoices, trackingUrl, LABEL_STATUS, LABEL_STATUS_FLOW, productionLinePrice, pieceBasePrice, pieceCostInclGst, parseOrdersCsv, packLabelLine, packLabelLineRef, packBatch, getWalletBalance, logNotification, listNotifications, listAllCatalogProductsAdmin, saveCatalogProduct, setCatalogProductPublished, setCatalogProductSoldOut, deleteCatalogProduct, uploadCatalogImage, slugifyProductName, CATALOG_FAMILIES, listEnquiries, updateEnquiry, createCashfreePaymentLink, uploadDesignFile, saveClientProducts, setShipmentManualAwb, parseBankStatementPdf, saveBankTransactions, LEDGER_BRANDS, LEDGER_CATS, fetchLedgerMonth, addLedgerEntry, updateLedgerEntry, deleteLedgerEntry, fetchMonthClose, saveMonthClose, getEmployeeProfile, saveEmployeeProfile, uploadEmployeeDoc, signEmployeeDoc, listEmployeeProfilesAdmin, listAllTickets, addTicketMessage, setTicketStatus } from "./supabase.js";
+import { supabase, fetchAll, insertRow, updateRow, deleteRow, subscribe, signIn, signOut, getSession, getProfile, fetchTenant, fetchShopifyOrders, syncShopifyOrders, updatePodStatus, listLabelBatches, listAllLabelBatchesAdmin, listLabelLines, listRtoConsumedRefs, updateLabelBatchStatus, signLabelFileUrl, listTenantsMap, listOrderInvoices, trackingUrl, LABEL_STATUS, LABEL_STATUS_FLOW, productionLinePrice, pieceBasePrice, pieceCostInclGst, parseOrdersCsv, packLabelLine, packLabelLineRef, packBatch, getWalletBalance, logNotification, listNotifications, listAllCatalogProductsAdmin, saveCatalogProduct, setCatalogProductPublished, setCatalogProductSoldOut, deleteCatalogProduct, uploadCatalogImage, slugifyProductName, CATALOG_FAMILIES, listEnquiries, updateEnquiry, createCashfreePaymentLink, uploadDesignFile, saveClientProducts, setShipmentManualAwb, parseBankStatementPdf, saveBankTransactions, LEDGER_BRANDS, LEDGER_CATS, fetchLedgerMonth, addLedgerEntry, updateLedgerEntry, deleteLedgerEntry, fetchMonthClose, saveMonthClose, getEmployeeProfile, saveEmployeeProfile, uploadEmployeeDoc, signEmployeeDoc, listEmployeeProfilesAdmin, listAllTickets, addTicketMessage, setTicketStatus, chargesStandardShipping, shippingBase } from "./supabase.js";
 import { ProductDetail, SavedProductMockup, savedMockupFaces, PORTAL_CSS, CATALOG_MOCK, placementPrice, STUDIO_GST_RATE } from "./Portal.jsx";
 import { downloadRechargeInvoice } from "./walletInvoice.js";
 import { useSmartHeader } from "./useSmartHeader.js";
@@ -8907,7 +8907,15 @@ function AdminClientPrintJobs({ profile }) {
       const payment = sh ? (/cod/i.test(sh.payment_mode) ? "COD" : "Prepaid") : null;
       const codAmt = (sh && sh.cod_amount != null && sh.cod_amount !== "" && !Number.isNaN(Number(sh.cod_amount))) ? Number(sh.cod_amount) : null;
       const orderAmt = (sh && sh.amount != null && sh.amount !== "" && !Number.isNaN(Number(sh.amount))) ? Number(sh.amount) : null;
-      out[b.id] = { plain, dtf, total, mockup, firstName, payment, mkPreview, codAmt, orderAmt };
+      // Shipping + tax breakdown (flat Prepaid rate; production ex-GST, 5% at
+      // recharge; shipping incl 18% GST).
+      const shipMode = (b.shipments || []).find(s => s && s.shipping_mode)?.shipping_mode || "Surface";
+      const shipBase = chargesStandardShipping(b.tenant_id) ? shippingBase(shipMode, "Prepaid") : 0;
+      const shipGst = Math.round(shipBase * 0.18 * 100) / 100;
+      const prodGst = Math.round((plain + dtf) * 0.05 * 100) / 100;
+      const tax = Math.round((prodGst + shipGst) * 100) / 100;
+      const totalIncl = Math.round((plain + dtf + shipBase + tax) * 100) / 100;
+      out[b.id] = { plain, dtf, total, shipBase, shipGst, prodGst, tax, totalIncl, mockup, firstName, payment, mkPreview, codAmt, orderAmt };
     }
     return out;
   }, [batches, rowLines, debitByBatch, mockupByTenant]);
@@ -9658,6 +9666,29 @@ function AdminClientPrintJobs({ profile }) {
                             )}
                           </div>
                         </div>
+                        {(() => {
+                          const s = summaryByBatch[b.id] || {};
+                          const inr = (n) => "₹" + (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                          const brow = (k, v, strong) => (
+                            <div style={{ display: "flex", justifyContent: "space-between", padding: "3px 0", fontSize: strong ? 13 : 12, fontWeight: strong ? 800 : 500 }}>
+                              <span style={{ color: strong ? "var(--text)" : "var(--text-muted)" }}>{k}</span>
+                              <span style={{ fontFamily: "var(--font-mono)" }}>{inr(v)}</span>
+                            </div>
+                          );
+                          return (
+                            <div style={{ border: "1px solid var(--border)", borderRadius: 10, padding: "10px 14px", marginBottom: 14, background: "var(--bg-elevated, var(--bg-panel))" }}>
+                              <div style={{ fontSize: 10, letterSpacing: "0.12em", fontWeight: 800, color: "var(--text-muted)", marginBottom: 4 }}>CHARGE BREAKDOWN</div>
+                              {s.plain > 0 && brow("Plain (garment)", s.plain)}
+                              {s.dtf > 0 && brow("Print", s.dtf)}
+                              {s.shipBase > 0 && brow("Shipping", s.shipBase)}
+                              {brow("Tax (GST)", s.tax || 0)}
+                              <div style={{ borderTop: "1px solid var(--border)", marginTop: 4, paddingTop: 2 }}>{brow("Total (incl GST)", s.totalIncl || 0, true)}</div>
+                              <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 5 }}>
+                                Debited from wallet: <b>{inr(s.total || 0)}</b> — production ex-GST + shipping incl 18% GST (5% production GST collected at recharge).
+                              </div>
+                            </div>
+                          );
+                        })()}
                         {/* Unified order table — one row per Shopify order_ref carrying
                             BOTH the production data (product/size/qty/charge/design/pack)
                             AND the shipment data (courier/AWB/track). The two side-by-side
