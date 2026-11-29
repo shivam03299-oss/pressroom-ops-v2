@@ -8849,7 +8849,9 @@ function AdminClientPrintJobs({ profile }) {
       const total = debitByBatch[b.id] != null ? debitByBatch[b.id] : (plain + dtf);
       const sh = (b.shipments || []).find(s => s && s.payment_mode);
       const payment = sh ? (/cod/i.test(sh.payment_mode) ? "COD" : "Prepaid") : null;
-      out[b.id] = { plain, dtf, total, mockup, firstName, payment, mkPreview };
+      const codAmt = (sh && sh.cod_amount != null && sh.cod_amount !== "" && !Number.isNaN(Number(sh.cod_amount))) ? Number(sh.cod_amount) : null;
+      const orderAmt = (sh && sh.amount != null && sh.amount !== "" && !Number.isNaN(Number(sh.amount))) ? Number(sh.amount) : null;
+      out[b.id] = { plain, dtf, total, mockup, firstName, payment, mkPreview, codAmt, orderAmt };
     }
     return out;
   }, [batches, rowLines, debitByBatch, mockupByTenant]);
@@ -9500,10 +9502,17 @@ function AdminClientPrintJobs({ profile }) {
                     </td>
                     <td>
                       {(() => {
-                        const pay = (summaryByBatch[b.id] || {}).payment;
-                        if (!pay) return <span style={{ color: "var(--text-muted)", fontSize: 11 }}>—</span>;
-                        const cod = pay === "COD";
-                        return <span className="pod-pay" style={{ color: cod ? "var(--ink-amber,#f59e0b)" : "var(--ink-green,#10b981)", borderColor: cod ? "var(--ink-amber,#f59e0b)" : "var(--ink-green,#10b981)" }}>{pay.toUpperCase()}</span>;
+                        const s = summaryByBatch[b.id] || {};
+                        if (!s.payment) return <span style={{ color: "var(--text-muted)", fontSize: 11 }}>—</span>;
+                        const cod = s.payment === "COD";
+                        return (
+                          <div style={{ display: "flex", flexDirection: "column", gap: 3, alignItems: "flex-start" }}>
+                            <span className="pod-pay" style={{ color: cod ? "var(--ink-amber,#f59e0b)" : "var(--ink-green,#10b981)", borderColor: cod ? "var(--ink-amber,#f59e0b)" : "var(--ink-green,#10b981)" }}>{s.payment.toUpperCase()}</span>
+                            {cod
+                              ? <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--ink-amber,#f59e0b)", fontFamily: "var(--font-mono)" }} title="Collect this from the customer on delivery">collect ₹{Number(s.codAmt != null ? s.codAmt : (s.orderAmt || 0)).toLocaleString("en-IN")}</span>
+                              : (s.orderAmt != null && <span style={{ fontSize: 10.5, color: "var(--text-muted)", fontFamily: "var(--font-mono)" }} title="Order value — already paid">₹{Number(s.orderAmt).toLocaleString("en-IN")} paid</span>)}
+                          </div>
+                        );
                       })()}
                     </td>
                     <td><OrderStatusChip batch={b} /></td>
@@ -13836,7 +13845,7 @@ function AdminClientsDetail({ row, onBack }) {
     (async () => {
       try {
         const [cpRes, blRes] = await Promise.all([
-          supabase.from("client_products").select("name, blank_id, designs, mockup_images").eq("tenant_id", tenant.id),
+          supabase.from("client_products").select("name, blank_id, designs, mockup_images, selling_price").eq("tenant_id", tenant.id),
           supabase.from("catalog_products").select("slug, name, family, hero_image, images, sleeve_image, gsm, starting_price, sizes, description"),
         ]);
         if (cancelled) return;
@@ -13849,7 +13858,7 @@ function AdminClientsDetail({ row, onBack }) {
           // Keep blank (print-free) products too — they resolve to a garment price.
           if (!ds.length && !p.blank_id && !mks.length) continue;
           const key = normProdName(p.name);
-          if (key && !map[key]) map[key] = { blank: blanksById[p.blank_id] || null, designs: ds, mockups: mks };
+          if (key && !map[key]) map[key] = { blank: blanksById[p.blank_id] || null, designs: ds, mockups: mks, sell: p.selling_price != null ? Number(p.selling_price) : null };
         }
         setProductMockups(map);
       } catch { /* non-fatal */ }
@@ -14165,7 +14174,19 @@ function AdminClientsDetail({ row, onBack }) {
           return pieceCostInclGst({ product_name: it.name }, b.tenant_id);
         };
         const charge = fromRto ? 0 : items.reduce((s, it) => s + pieceInclGst(it) * (it.qty || 1), 0);
-        const row = { b, sh, ref: sh.order_ref, items, pieces, charge, fromRto };
+        // Client-facing money: selling price = the Shopify order total (what the
+        // customer paid/owes); amount collectible = cod_amount from enrichment
+        // (0 for prepaid, the collect amount for COD/partial). These are exactly
+        // what the Delhivery label carries — crucial, so prefer the enriched
+        // shipment values and only fall back to the client's product list price.
+        const payMode = sh.payment_mode || null;
+        const shAmount = (sh.amount != null && sh.amount !== "" && !Number.isNaN(Number(sh.amount))) ? Number(sh.amount) : null;
+        const sellFallback = items.reduce((s, it) => s + (Number(it.mockup?.sell) || 0) * (it.qty || 1), 0);
+        const sellPrice = shAmount != null ? shAmount : (sellFallback > 0 ? sellFallback : null);
+        const isCod = /cod|partial/i.test(payMode || "");
+        const codAmount = (sh.cod_amount != null && sh.cod_amount !== "" && !Number.isNaN(Number(sh.cod_amount))) ? Number(sh.cod_amount) : null;
+        const collect = codAmount != null ? codAmount : (isCod ? (sellPrice || 0) : 0);
+        const row = { b, sh, ref: sh.order_ref, items, pieces, charge, fromRto, payMode, sellPrice, isCod, collect };
         const existing = byRef.get(sh.order_ref);
         if (!existing || rank(sh) > rank(existing.sh)) byRef.set(sh.order_ref, row);
       }
@@ -14898,7 +14919,15 @@ function AdminClientsDetail({ row, onBack }) {
                     </div>
                     <div className="bm-foot">
                       <span style={{ fontSize: 12, color: "var(--text-muted)" }}>{pieces} pc{pieces === 1 ? "" : "s"}</span>
-                      <span className="bm-charge">{fromRto ? <span style={{ color: "#10b981" }}><span className="rs">₹</span>0 · RTO</span> : fmt(charge)}</span>
+                      <div style={{ textAlign: "right", lineHeight: 1.25 }}>
+                        <span className="bm-charge">{r.sellPrice != null ? fmt(r.sellPrice) : <span style={{ color: "var(--text-muted)" }}>—</span>}</span>
+                        <div style={{ fontSize: 9, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--text-muted)", opacity: 0.7 }}>selling price</div>
+                        {r.payMode && (
+                          r.isCod
+                            ? <div style={{ fontSize: 11, fontWeight: 800, color: "#f59e0b", marginTop: 3 }} title="Amount to COLLECT from the customer on delivery — goes on the label">COD · collect {fmt(r.collect)}</div>
+                            : <div style={{ fontSize: 11, fontWeight: 800, color: "#10b981", marginTop: 3 }} title="Prepaid — nothing to collect on delivery">PREPAID · nothing to collect</div>
+                        )}
+                      </div>
                     </div>
                     {sh.awb && (
                       <div className="bm-awb">{sh.courier || "Delhivery"} · <a href={trackingUrl(sh.courier, sh.awb)} target="_blank" rel="noreferrer" style={{ color: "var(--text)" }}>{sh.awb}</a></div>
