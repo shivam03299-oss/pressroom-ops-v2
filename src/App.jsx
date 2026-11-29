@@ -3367,14 +3367,25 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader })
     const printedPcs = printOnlyPrinted + podPrinted;
     const orderedPcs = ccOrders.reduce((s, o) => s + (o.items || []).reduce(
       (ss, it) => ss + Object.values(it.sizes || {}).reduce((a, b) => a + (Number(b) || 0), 0), 0), 0);
-    const credit = CC_WALLET.recharges.reduce((s, r) => s + (Number(r.amount) || 0), 0); // ex-GST base
-    const grossReceived = CC_WALLET.recharges.reduce((s, r) => s + (Number(r.gross ?? r.amount) || 0), 0);
+    // POD wallet top-ups: invoices tagged meta.walletTopup:'pod' credit their
+    // ex-GST base to the wallet — but ONLY the portion actually marked PAID.
+    const podTopups = (data.invoices || []).filter(
+      inv => inv.client === CC_WALLET.client && inv.meta?.walletTopup === "pod");
+    const podTopupCredit = podTopups.reduce((s, inv) => {
+      const base = Number(inv.subtotal) || 0, total = Number(inv.total) || 0, paid = Number(inv.paid) || 0;
+      return s + base * (total > 0 ? Math.min(1, paid / total) : 0); // ex-GST base actually paid
+    }, 0);
+    const podTopupPaid = podTopups.reduce((s, inv) => s + (Number(inv.paid) || 0), 0); // gross received
+
+    const baseRecharge = CC_WALLET.recharges.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const credit = baseRecharge + podTopupCredit; // ex-GST base
+    const grossReceived = CC_WALLET.recharges.reduce((s, r) => s + (Number(r.gross ?? r.amount) || 0), 0) + podTopupPaid;
     const used = printOnlyUsed + podUsed;          // ex-GST consumption (both streams)
     const balance = credit - used;                 // may go negative — intentional
     return { perPc, printedPcs, orderedPcs, credit, grossReceived, used, balance, orders: ccOrders.length,
-             printOnlyPrinted, printOnlyUsed, podPrinted, podUsed, podOrders: podSet.size,
+             printOnlyPrinted, printOnlyUsed, podPrinted, podUsed, podOrders: podSet.size, podTopupCredit,
              capacityLeft: perPc > 0 ? Math.floor(Math.max(0, balance) / perPc) : 0 };
-  }, [data.orders]);
+  }, [data.orders, data.invoices]);
 
   const add = async (order) => {
     const id = `ORD-${order.client.slice(0,2).toUpperCase()}-${Date.now().toString().slice(-4)}`;
@@ -3475,7 +3486,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader })
             </div>
             <div style={{ display: "flex", flexWrap: "wrap", gap: 22, flex: 1, minWidth: 260 }}>
               {[
-                ["Recharged", inr(ccWallet.grossReceived), `incl. ${CC_WALLET.gstRate}% GST · ₹${ccWallet.credit.toLocaleString("en-IN", { maximumFractionDigits: 0 })} credit`],
+                ["Recharged", inr(ccWallet.grossReceived), `incl. GST · ₹${ccWallet.credit.toLocaleString("en-IN", { maximumFractionDigits: 0 })} credit${ccWallet.podTopupCredit > 0 ? " (incl. POD top-up)" : ""}`],
                 ["Printed · billable", ccWallet.printedPcs.toLocaleString("en-IN") + " pcs", `of ${ccWallet.orderedPcs.toLocaleString("en-IN")} ordered`],
                 ["Charged", inr(ccWallet.used), `print ${inr(ccWallet.printOnlyUsed)} + POD ${inr(ccWallet.podUsed)} · ex-GST`],
                 ["POD orders", inr(ccWallet.podUsed), `${ccWallet.podPrinted.toLocaleString("en-IN")} pc printed · garment + ₹${CC_POD.print} print · ${CC_POD.gstRate}% GST`],
