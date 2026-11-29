@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import {
   LayoutDashboard, Users, Printer, ClipboardList, Warehouse, TrendingUp,
   LogIn, LogOut, Plus, Trash2, Edit3, Check, X, AlertTriangle, Package,
@@ -8799,6 +8800,59 @@ function AdminClientPrintJobs({ profile }) {
     return () => { cancelled = true; };
   }, []);
 
+  // ── Inline row summaries (charges + mockup + payment) ──────────────────
+  // So each order row shows plain/DTF/total charge, a product mockup and the
+  // COD/Prepaid flag WITHOUT opening Details. Bulk-loaded for every visible
+  // batch (one query each) and recomputed when mockups/debits land.
+  const [rowLines, setRowLines] = useState({});        // batchId → light lines
+  const [debitByBatch, setDebitByBatch] = useState({}); // batchId → ₹ charged
+  useEffect(() => {
+    const ids = (batches || []).map(b => b.id);
+    if (!ids.length) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [lnRes, dbRes] = await Promise.all([
+          supabase.from("label_lines").select("batch_id, product_name, qty, source").in("batch_id", ids),
+          supabase.from("wallet_debits").select("label_batch_id, amount").in("label_batch_id", ids),
+        ]);
+        if (cancelled) return;
+        const ln = {}; for (const l of (lnRes.data || [])) (ln[l.batch_id] = ln[l.batch_id] || []).push(l);
+        const db = {}; for (const d of (dbRes.data || [])) db[d.label_batch_id] = (db[d.label_batch_id] || 0) + Number(d.amount || 0);
+        setRowLines(ln); setDebitByBatch(db);
+      } catch { /* non-fatal — rows just show fewer details */ }
+    })();
+    return () => { cancelled = true; };
+  }, [batches]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const summaryByBatch = useMemo(() => {
+    const out = {};
+    for (const b of (batches || [])) {
+      const lines = rowLines[b.id] || [];
+      let plain = 0, dtf = 0, mockup = null, firstName = null;
+      for (const l of lines) {
+        const qty = Number(l.qty) || 0;
+        const mk = mockupByTenant[b.tenant_id]?.[normProdName(l.product_name)];
+        if (!firstName) firstName = l.product_name;
+        if (!mockup) {
+          if (mk?.mockups?.length) mockup = mk.mockups[0];
+          else if (mk?.blank?.hero_image) mockup = mk.blank.hero_image;
+        }
+        const garment = mk?.blank ? Number(mk.blank.starting_price) || 0 : 0;
+        if (garment > 0) {
+          const print = (mk.designs || []).reduce((a, d) =>
+            a + placementPrice(d.method === "embroidery" ? "embroidery" : "dtf", Number(d.widthIn) || 0, Number(d.heightIn) || 0), 0);
+          plain += garment * qty; dtf += print * qty;
+        }
+      }
+      const total = debitByBatch[b.id] != null ? debitByBatch[b.id] : (plain + dtf);
+      const sh = (b.shipments || []).find(s => s && s.payment_mode);
+      const payment = sh ? (/cod/i.test(sh.payment_mode) ? "COD" : "Prepaid") : null;
+      out[b.id] = { plain, dtf, total, mockup, firstName, payment };
+    }
+    return out;
+  }, [batches, rowLines, debitByBatch, mockupByTenant]);
+
   // Per-piece BASE price (pre-GST) for a line — mirrors the wallet-debit
   // trigger. Default tenants resolve the client's saved product → garment
   // starting_price + per-placement print cost; blank-money / balleti keep
@@ -9389,7 +9443,7 @@ function AdminClientPrintJobs({ profile }) {
           <table className="pod-table">
             <thead>
               <tr>
-                <th>ORDER</th><th>LABELS</th><th>PIECES</th><th>STATUS</th><th>ACTIONS</th>
+                <th>ORDER</th><th>PCS</th><th>CHARGES</th><th>PAYMENT</th><th>STATUS</th><th>ACTIONS</th>
               </tr>
             </thead>
             <tbody>
@@ -9404,13 +9458,50 @@ function AdminClientPrintJobs({ profile }) {
                     onMouseLeave={e => e.currentTarget.style.background = ""}
                   >
                     <td className="pod-prod">
-                      <strong>{b.order_code || "—"}</strong>
-                      <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2 }}>
-                        {tenantMap[b.tenant_id] || b.tenant_id} · {new Date(b.created_at || b.batch_date).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true })}
-                      </div>
+                      {(() => {
+                        const sum = summaryByBatch[b.id] || {};
+                        return (
+                          <div style={{ display: "flex", gap: 11, alignItems: "center" }}>
+                            <div className="pod-thumb">
+                              {sum.mockup
+                                ? <img src={sum.mockup} alt="" loading="lazy" />
+                                : <Shirt size={18} style={{ opacity: 0.4 }} />}
+                            </div>
+                            <div style={{ minWidth: 0 }}>
+                              <strong>{b.order_code || "—"}</strong>
+                              <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 220 }}>
+                                {tenantMap[b.tenant_id] || b.tenant_id} · {new Date(b.created_at || b.batch_date).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true })}
+                              </div>
+                              {sum.firstName && (
+                                <div style={{ fontSize: 10.5, color: "var(--text-muted)", opacity: 0.8, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 220 }}>{sum.firstName}</div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </td>
-                    <td>{b.label_count}</td>
-                    <td>{b.unit_count}</td>
+                    <td><strong style={{ fontFamily: "var(--font-mono)" }}>{b.unit_count}</strong><div style={{ fontSize: 10, color: "var(--text-muted)" }}>{b.label_count} label{b.label_count === 1 ? "" : "s"}</div></td>
+                    <td>
+                      {(() => {
+                        const sum = summaryByBatch[b.id] || {};
+                        const rs = (n) => "₹" + Number(n || 0).toLocaleString("en-IN");
+                        return (
+                          <div className="pod-charges">
+                            <span><em>Plain</em> {sum.plain ? rs(sum.plain) : "—"}</span>
+                            <span><em>DTF</em> {sum.dtf ? rs(sum.dtf) : "—"}</span>
+                            <span className="pod-charges-total"><em>Total</em> {rs(sum.total)}</span>
+                          </div>
+                        );
+                      })()}
+                    </td>
+                    <td>
+                      {(() => {
+                        const pay = (summaryByBatch[b.id] || {}).payment;
+                        if (!pay) return <span style={{ color: "var(--text-muted)", fontSize: 11 }}>—</span>;
+                        const cod = pay === "COD";
+                        return <span className="pod-pay" style={{ color: cod ? "var(--ink-amber,#f59e0b)" : "var(--ink-green,#10b981)", borderColor: cod ? "var(--ink-amber,#f59e0b)" : "var(--ink-green,#10b981)" }}>{pay.toUpperCase()}</span>;
+                      })()}
+                    </td>
                     <td><OrderStatusChip batch={b} /></td>
                     <td onClick={e => e.stopPropagation()}>
                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -9457,7 +9548,20 @@ function AdminClientPrintJobs({ profile }) {
                   </tr>
                   {expanded === b.id && (
                     <tr>
-                      <td colSpan={5} style={{ background: "var(--bg-elev, rgba(0,0,0,0.02))", padding: 16 }}>
+                      <td colSpan={6} style={{ padding: 0, border: "none" }}>
+                        {createPortal(
+                        <>
+                        <div className="pod-drawer-backdrop" onClick={() => setExpanded(null)} />
+                        <aside className="pod-drawer" onClick={e => e.stopPropagation()}>
+                          <div className="pod-drawer-head">
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 10, letterSpacing: "0.12em", textTransform: "uppercase", color: "var(--text-muted)", fontWeight: 700 }}>Order details</div>
+                              <strong style={{ fontSize: 17 }}>{b.order_code || "Order"}</strong>
+                              <span style={{ fontSize: 12, color: "var(--text-muted)", marginLeft: 8 }}>{tenantMap[b.tenant_id] || b.tenant_id}</span>
+                            </div>
+                            <button className="icon-btn" onClick={() => setExpanded(null)} aria-label="Close"><X size={16}/></button>
+                          </div>
+                          <div className="pod-drawer-body">
                         <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
                           {isAdmin && (
                             <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
@@ -9787,6 +9891,10 @@ function AdminClientPrintJobs({ profile }) {
                             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>Send the order for production to start packing lines.</div>
                           )}
                         </div>
+                          </div>
+                        </aside>
+                        </>,
+                        document.body)}
                       </td>
                     </tr>
                   )}
@@ -17898,6 +18006,19 @@ html, body {
 .pod-sizes { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11px; }
 .pod-sizes span { background: var(--bg-input); padding: 2px 6px; border: 1px solid var(--border); }
 .pod-link { max-width: 280px; }
+.pod-thumb { width: 40px; height: 40px; border-radius: 9px; overflow: hidden; flex-shrink: 0; background: var(--bg-elevated); border: 1px solid var(--border); display: grid; place-items: center; }
+.pod-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pod-charges { display: flex; flex-direction: column; gap: 1px; font-size: 11px; line-height: 1.55; font-family: var(--font-mono); white-space: nowrap; }
+.pod-charges em { color: var(--text-muted); font-style: normal; display: inline-block; width: 36px; }
+.pod-charges-total { font-weight: 700; margin-top: 2px; border-top: 1px dashed var(--border); padding-top: 2px; }
+.pod-pay { display: inline-block; font-size: 9.5px; font-weight: 800; letter-spacing: 0.06em; padding: 2px 8px; border-radius: 999px; border: 1px solid; background: transparent; white-space: nowrap; }
+.pod-drawer-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.45); z-index: 1200; animation: podFade .18s ease; }
+.pod-drawer { position: fixed; top: 0; right: 0; height: 100vh; width: min(34vw, 560px); min-width: 380px; background: var(--bg-panel, var(--bg-main)); border-left: 1px solid var(--border); z-index: 1201; display: flex; flex-direction: column; box-shadow: -16px 0 48px rgba(0,0,0,0.28); animation: podSlide .24s cubic-bezier(.22,.61,.36,1); text-align: left; }
+.pod-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.pod-drawer-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 18px 20px; font-size: 12px; }
+@keyframes podSlide { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes podFade { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 900px) { .pod-drawer { width: 92vw; min-width: 0; } }
 @media (max-width: 720px) {
   .pod-table thead { display: none; }
   .pod-table, .pod-table tbody, .pod-table tr, .pod-table td { display: block; width: 100%; }
