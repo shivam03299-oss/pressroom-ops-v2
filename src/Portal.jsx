@@ -4974,6 +4974,26 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
     return { pieces, labels, products: parsed.lines.length, missing, estimatedCost, productCost, shippingCost, orders, perOrderShip, chargeShip };
   }, [parsed, tenantId, priceCtx, shipMode]);
 
+  // Remove a parsed product line before saving — drops it from the rolled-up
+  // lines AND from every shipment's items[] (so it's never charged or sent to
+  // print). For joint orders where some items are fulfilled elsewhere. Shipments
+  // left with no items are dropped entirely. The cost estimate recomputes live.
+  const removeLine = (idx) => {
+    setParsed(prev => {
+      if (!prev) return prev;
+      const target = prev.lines[idx];
+      if (!target) return prev;
+      const norm = (v) => String(v || "").trim().toLowerCase();
+      const key = (p, sz) => `${norm(p)}|${norm(sz)}`;
+      const tkey = key(target.product_name, target.size);
+      const lines = prev.lines.filter((_, i) => i !== idx);
+      const shipments = (prev.shipments || [])
+        .map(s => ({ ...s, items: (s.items || []).filter(it => key(it.productName || it.product_name, it.size) !== tkey) }))
+        .filter(s => (s.items || []).length > 0);
+      return { ...prev, lines, shipments };
+    });
+  };
+
   // Trigger the warning only after the wallet has loaded AND we know the
   // batch cost. Avoids flashing the alert during the first paint while
   // the balance is still null.
@@ -5186,10 +5206,10 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
             {totals.missing > 0 && <span style={{ color: "var(--pt-warn, #b8860b)" }}><AlertTriangle size={12}/> {totals.missing} without a linked design</span>}
           </div>
           <table className="pt-mp-table">
-            <thead><tr><th>Product</th><th>Size</th><th>Qty</th><th>Design</th></tr></thead>
+            <thead><tr><th>Product</th><th>Size</th><th>Qty</th><th>Design</th><th style={{ textAlign: "right" }}>Remove</th></tr></thead>
             <tbody>
               {parsed.lines.length === 0 ? (
-                <tr><td colSpan={4} className="pt-mp-empty" style={{ padding: 18 }}>No product lines found in these labels.</td></tr>
+                <tr><td colSpan={5} className="pt-mp-empty" style={{ padding: 18 }}>No product lines found in these labels.</td></tr>
               ) : parsed.lines.map((l, i) => (
                 <tr key={i}>
                   <td>{l.product_name}</td>
@@ -5198,10 +5218,23 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
                   <td>{l.design_link
                     ? <span style={{ color: "var(--pt-success, #1e7e34)", fontSize: 12 }}><Check size={12}/> Linked</span>
                     : <span style={{ color: "var(--pt-warn, #b8860b)", fontSize: 12 }}>No design</span>}</td>
+                  <td style={{ textAlign: "right" }}>
+                    <button type="button" onClick={() => removeLine(i)}
+                      title="Remove this item from the order — it won't be charged or sent to print"
+                      style={{ border: "1px solid var(--pt-border)", background: "var(--pt-bg)", color: "var(--pt-danger, #c0392b)",
+                        borderRadius: 7, padding: "3px 9px", fontSize: 11, fontWeight: 700, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <X size={12}/> Remove
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {parsed.lines.length > 0 && (
+            <div style={{ padding: "8px 16px 12px", fontSize: 11.5, color: "var(--pt-text-muted)" }}>
+              Not fulfilling an item here (e.g. a joint order shipping from elsewhere)? Hit <strong>Remove</strong> — it's dropped from the charge and never sent to print.
+            </div>
+          )}
           {totals.missing > 0 && (
             <div style={{ padding: "10px 16px", fontSize: 12, color: "var(--pt-text-muted)" }}>
               Products without a linked design still get sent to print — add the artwork under{" "}
