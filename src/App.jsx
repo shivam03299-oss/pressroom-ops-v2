@@ -108,6 +108,28 @@ const CC_WALLET = {
   ],
 };
 
+// Culture Circle POD orders — here Aviva supplies the BLANK garment AND prints
+// (full print-on-demand), so they're billed garment + ₹70 print PER PIECE on the
+// pieces the team logs as PRINTED, at the POD 5% GST (not the 18% print-wallet
+// job-work rate). Charged against the same CC print wallet; the balance may go
+// negative and that's intentional (approved 2026-11-29). Plain prices per the
+// user: oversized/regular tee ₹250, acid-wash ₹350, sweatshirt ₹600, polo
+// sweatshirt ₹650. Add an order id here when a CC order is POD (we supply blanks).
+const CC_POD = {
+  orderIds: ["ORD-CU-6235"],
+  print:    70,            // print rate, ex-GST (₹/pc) — same as the wallet
+  gstRate:  5,             // POD = 5% GST (garment + print supplied by us)
+  plains:   { tee: 250, acid: 350, sweat: 600, polo: 650 },
+  cat(name) {
+    const l = String(name || "").toLowerCase();
+    if (l.includes("acid")) return "acid";
+    if (l.includes("polo") && l.includes("sweat")) return "polo";
+    if (l.includes("sweatshirt") || l.includes("crew")) return "sweat";
+    return "tee";
+  },
+  piecePrice(name) { return this.plains[this.cat(name)] + this.print; }, // garment + print, ex-GST
+};
+
 // Indian states + UT codes (ordered: home state first)
 const INDIAN_STATES = [
   { code: "07", name: "Delhi" },
@@ -3319,18 +3341,39 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader })
   // orders dated on/after CC_WALLET.since. From 2026-11-27 GST is charged once
   // on recharge, so pieces are billed at the EX-GST base rate (₹70/pc).
   const ccWallet = useMemo(() => {
-    const perPc = CC_WALLET.ratePerPc; // ₹70 ex-GST
+    const perPc = CC_WALLET.ratePerPc; // ₹70 ex-GST (print-only job-work)
     const ccOrders = (data.orders || []).filter(o => o.client === CC_WALLET.client && o.date >= CC_WALLET.since);
-    const printedPcs = ccOrders.reduce((s, o) => s + (o.items || []).reduce(
-      (ss, it) => ss + Object.values(it.printed || {}).reduce((a, b) => a + (Number(b) || 0), 0), 0), 0);
+    const podSet = new Set(CC_POD.orderIds);
+    const printedOf = (o) => (o.items || []).reduce(
+      (ss, it) => ss + Object.values(it.printed || {}).reduce((a, b) => a + (Number(b) || 0), 0), 0);
+
+    // Print-only CC orders (CC sends blanks, we just print) → ₹70/pc on printed.
+    let printOnlyPrinted = 0;
+    for (const o of ccOrders) if (!podSet.has(o.id)) printOnlyPrinted += printedOf(o);
+    const printOnlyUsed = printOnlyPrinted * perPc;
+
+    // POD CC orders (we supply blank + print) → (garment + ₹70) per PRINTED piece,
+    // per garment category. Pieces not yet printed aren't billed.
+    let podPrinted = 0, podUsed = 0;
+    for (const o of ccOrders) {
+      if (!podSet.has(o.id)) continue;
+      for (const it of (o.items || [])) {
+        const pr = Object.values(it.printed || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+        podPrinted += pr;
+        podUsed += pr * CC_POD.piecePrice(it.product);
+      }
+    }
+
+    const printedPcs = printOnlyPrinted + podPrinted;
     const orderedPcs = ccOrders.reduce((s, o) => s + (o.items || []).reduce(
       (ss, it) => ss + Object.values(it.sizes || {}).reduce((a, b) => a + (Number(b) || 0), 0), 0), 0);
     const credit = CC_WALLET.recharges.reduce((s, r) => s + (Number(r.amount) || 0), 0); // ex-GST base
     const grossReceived = CC_WALLET.recharges.reduce((s, r) => s + (Number(r.gross ?? r.amount) || 0), 0);
-    const used = printedPcs * perPc;
-    const balance = credit - used;
+    const used = printOnlyUsed + podUsed;          // ex-GST consumption (both streams)
+    const balance = credit - used;                 // may go negative — intentional
     return { perPc, printedPcs, orderedPcs, credit, grossReceived, used, balance, orders: ccOrders.length,
-             capacityLeft: perPc > 0 ? Math.floor(balance / perPc) : 0 };
+             printOnlyPrinted, printOnlyUsed, podPrinted, podUsed, podOrders: podSet.size,
+             capacityLeft: perPc > 0 ? Math.floor(Math.max(0, balance) / perPc) : 0 };
   }, [data.orders]);
 
   const add = async (order) => {
@@ -3434,8 +3477,8 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader })
               {[
                 ["Recharged", inr(ccWallet.grossReceived), `incl. ${CC_WALLET.gstRate}% GST · ₹${ccWallet.credit.toLocaleString("en-IN", { maximumFractionDigits: 0 })} credit`],
                 ["Printed · billable", ccWallet.printedPcs.toLocaleString("en-IN") + " pcs", `of ${ccWallet.orderedPcs.toLocaleString("en-IN")} ordered`],
-                ["Charged", inr(ccWallet.used), `@ ₹${ccWallet.perPc.toFixed(2)}/pc ex-GST`],
-                ["Rate", `₹${CC_WALLET.ratePerPc}/pc`, `ex-GST · +${CC_WALLET.gstRate}% at recharge`],
+                ["Charged", inr(ccWallet.used), `print ${inr(ccWallet.printOnlyUsed)} + POD ${inr(ccWallet.podUsed)} · ex-GST`],
+                ["POD orders", inr(ccWallet.podUsed), `${ccWallet.podPrinted.toLocaleString("en-IN")} pc printed · garment + ₹${CC_POD.print} print · ${CC_POD.gstRate}% GST`],
               ].map(([k, v, s]) => (
                 <div key={k} style={{ minWidth: 92 }}>
                   <div style={{ fontSize: 9.5, letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--text-muted)", fontWeight: 700 }}>{k}</div>
