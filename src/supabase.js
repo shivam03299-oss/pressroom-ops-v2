@@ -1434,10 +1434,8 @@ export async function saveLabelBatch({ batchDate, files, shipments, products = [
   const date = batchDate || new Date().toISOString().slice(0, 10);
   const chargeShip = chargesStandardShipping(tenantId);
   const shipModeLabel = shippingModeKey(shipMode) === "air" ? "Air" : "Surface";
-  // Payment mode for an order's shipping: use what we know, else assume COD
-  // (never undercharge — reconciled to the real mode on orders-export upload).
-  const orderPayMode = (ships) => (ships.find(x => x && x.payment_mode)?.payment_mode) || "COD";
-  const payModeKnown = (ships) => ships.some(x => x && x.payment_mode);
+  // SINGLE flat shipping rate — always the Prepaid rate, for COD or Prepaid
+  // orders alike (simplified 2026-11-30). The client only picks Air / Surface.
 
   // ONE BATCH PER CLIENT ORDER. The order id the client gives us (their
   // Shopify order ref, or the reference they type on Create Order) IS our
@@ -1532,7 +1530,7 @@ export async function saveLabelBatch({ batchDate, files, shipments, products = [
   // Shipping for the gate = one charge per NEW order (existing batches were
   // already charged shipping on their first upload).
   const shippingDelta = chargeShip
-    ? plans.filter(p => !p.existing).reduce((s, p) => s + shipmentShipping(shipMode, orderPayMode(p.newShips)), 0)
+    ? plans.filter(p => !p.existing).length * shipmentShipping(shipMode, "Prepaid")
     : 0;
   if (allLines.length > 0 || shippingDelta > 0) {
     const deltaCost = estimateLabelBatchCost(allLines, tenantId, priceCtx) + shippingDelta;
@@ -1564,15 +1562,9 @@ export async function saveLabelBatch({ batchDate, files, shipments, products = [
 
   let lastBatch = null;
   for (const p of plans) {
-    // Stamp the chosen Air/Surface mode + the shipping paymode we're charging on
-    // each new shipment, so export-reconciliation + RTO can recompute later.
-    if (chargeShip) {
-      const pm = orderPayMode(p.newShips);
-      p.newShips.forEach(s => {
-        if (s) { s.shipping_mode = shipModeLabel; s.shipping_charged_paymode = pm;
-                 s.shipping_paymode_known = payModeKnown(p.newShips); }
-      });
-    }
+    // Stamp the chosen Air/Surface mode on each new shipment — the shipping
+    // trigger reads it and charges the flat Prepaid rate for that mode.
+    if (chargeShip) p.newShips.forEach(s => { if (s) s.shipping_mode = shipModeLabel; });
     const shipMetaArr = p.newShips.map(shipMetaOf);
     if (p.existing) {
       const bId = p.existing.id;

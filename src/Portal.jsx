@@ -4572,12 +4572,12 @@ function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, re
               setExportMsg({ loading: true });
               try {
                 const r = await enrichBatchesFromOrdersExport(file);
-                setExportMsg({ ok: true, text: `Matched ${r.matched} order${r.matched === 1 ? "" : "s"}, updated ${r.updated}. COD/Prepaid resolved — any prepaid shipping was credited back.` });
+                setExportMsg({ ok: true, text: `Matched ${r.matched} order${r.matched === 1 ? "" : "s"}, updated ${r.updated}. COD / Prepaid and COD amounts set for shipping.` });
                 loadBatches();
               } catch (err) { setExportMsg({ ok: false, text: err.message || String(err) }); }
             }} />
           <button className="pt-btn-ghost pt-btn-sm" onClick={() => document.getElementById("orders-export-csv")?.click()}
-            title="Upload your Shopify Orders CSV export — resolves COD vs Prepaid and credits back shipping on prepaid orders.">
+            title="Upload your Shopify Orders CSV export — fills in COD vs Prepaid and the COD amount for each order (used on the shipping label).">
             <FileText size={13}/> Upload orders export
           </button>
           <button className="pt-btn-ghost pt-btn-sm" onClick={() => openUpload("slips")}>
@@ -4968,7 +4968,7 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
     const chargeShip = chargesStandardShipping(tenantId);
     const orders = new Set(parsed.shipments.map(s => String(s.orderRef || "").replace(/^#+/, "").trim()).filter(Boolean)).size
                    || parsed.shipments.length;
-    const perOrderShip = chargeShip ? shipmentShipping(shipMode, "COD") : 0;
+    const perOrderShip = chargeShip ? shipmentShipping(shipMode, "Prepaid") : 0;
     const shippingCost = chargeShip ? orders * perOrderShip : 0;
     const estimatedCost = productCost + shippingCost;
     return { pieces, labels, products: parsed.lines.length, missing, estimatedCost, productCost, shippingCost, orders, perOrderShip, chargeShip };
@@ -5042,7 +5042,7 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
                 ))}
               </div>
               <span style={{ fontSize: 10.5 }}>
-                {shipMode} · COD ₹{shippingBase(shipMode, "COD")} / Prepaid ₹{shippingBase(shipMode, "Prepaid")} + 18% GST · per order
+                {shipMode} · ₹{shippingBase(shipMode, "Prepaid")} + 18% GST per order
               </span>
             </div>
           )}
@@ -5061,7 +5061,7 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
               {" "}= <b>₹{totals.shippingCost.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
             </div>
             <div style={{ fontSize: 11, color: "var(--pt-text-muted)" }}>
-              COD rate assumed · prepaid orders are credited back when you upload your Shopify orders export.
+              Flat {shipMode.toLowerCase()} rate per order (same for COD &amp; prepaid).
             </div>
           </div>
         )}
