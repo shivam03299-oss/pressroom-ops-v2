@@ -4,7 +4,7 @@ import {
   LayoutDashboard, Users, Printer, ClipboardList, Warehouse, TrendingUp,
   LogIn, LogOut, Plus, Trash2, Edit3, Check, X, AlertTriangle, Package,
   Clock, IndianRupee, ArrowUpRight, ArrowDownRight, Search, Shirt,
-  Calendar, ChevronRight, Activity, MapPin, Wallet, Truck, BarChart3, RotateCcw,
+  Calendar, ChevronRight, Activity, MapPin, Wallet, Truck, BarChart3, RotateCcw, Send,
   Lock, Loader2, Sun, Moon, RefreshCw, ExternalLink, MapPinned, ChevronDown, Download, Upload, Zap,
   Copy, MessageSquare, CheckCircle2, Bell, Phone, Mail, Sparkles, ArrowRight, Tag, ClipboardCopy, FileText,
   CreditCard, ShieldCheck, Home
@@ -1315,7 +1315,9 @@ function AuthenticatedApp({ profile, userEmail }) {
     ),
     clientorders: <AdminClientOrders />,
     rtoinventory: <AdminRtoInventory />,
-    support:      <AdminTickets profile={profile} />,
+    support:      (isAdmin || ["w11"].includes(profile?.worker_id))
+      ? <AdminTickets profile={profile} />
+      : <div className="empty panel">Access denied.</div>,
     clients:      <AdminClients />,
     catalog:      <AdminCatalog />,
     clientproducts: <AdminClientProducts profile={profile} isAdmin={isAdmin} />,
@@ -1383,7 +1385,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "printorders", label: "Internal Print Orders", icon: Printer,   admin: false },
     { id: "rtoinventory", label: "RTO Inventory",  icon: Package,         admin: true  },
     { id: "prodlog",    label: "Production Log",  icon: Printer,         admin: false },
-    { id: "support",    label: "Support Tickets", icon: MessageSquare,   admin: true  },
+    { id: "support",    label: "Support Tickets", icon: MessageSquare,   enquiryStaff: true },
     { id: "clients",    label: "Clients",         icon: Users,           admin: true  },
     { id: "catalog",    label: "Catalog",         icon: Shirt,           admin: true  },
     { id: "clientproducts", label: "Client Products", icon: Package,     admin: false },
