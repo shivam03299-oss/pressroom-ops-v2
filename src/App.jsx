@@ -9529,13 +9529,14 @@ function AdminClientPrintJobs({ profile }) {
                         })()}
                         {(() => {
                           // Ship-from-Aviva button straight on the row — no need to
-                          // open Details. Shows for any packing-slip order that is
-                          // packed/prepping and has no AWB yet. Opens the Ship modal
-                          // where the admin can pick which products go on the waybill.
+                          // open Details. Shows for ANY packing-slip order that still
+                          // has no AWB (any pre-ship stage), so the admin can ship the
+                          // moment it's ready. Opens the Ship modal to pick products +
+                          // Prepaid/COD. (Terminal states are excluded.)
                           if (!isAdmin) return null;
                           const slip = (b.shipments || []).find(s => s && s.source === "packing_slip" && !s.awb && (s.customer?.name));
                           if (!slip) return null;
-                          if (!(b.status === "ready_to_dispatch" || b.status === "in_production")) return null;
+                          if (b.status === "cancelled" || b.status === "delivered") return null;
                           return (
                             <button className="btn-primary sm" disabled={busy === b.id}
                               onClick={() => setShipModal({ batch: b, ref: slip.order_ref, ship: slip })}
