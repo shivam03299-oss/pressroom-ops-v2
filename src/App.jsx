@@ -8829,7 +8829,7 @@ function AdminClientPrintJobs({ profile }) {
     const out = {};
     for (const b of (batches || [])) {
       const lines = rowLines[b.id] || [];
-      let plain = 0, dtf = 0, mockup = null, firstName = null;
+      let plain = 0, dtf = 0, mockup = null, firstName = null, mkPreview = null;
       for (const l of lines) {
         const qty = Number(l.qty) || 0;
         const mk = mockupByTenant[b.tenant_id]?.[normProdName(l.product_name)];
@@ -8838,6 +8838,7 @@ function AdminClientPrintJobs({ profile }) {
           if (mk?.mockups?.length) mockup = mk.mockups[0];
           else if (mk?.blank?.hero_image) mockup = mk.blank.hero_image;
         }
+        if (!mkPreview && mk) mkPreview = { name: l.product_name, blank: mk.blank, designs: mk.designs, mockups: mk.mockups };
         const garment = mk?.blank ? Number(mk.blank.starting_price) || 0 : 0;
         if (garment > 0) {
           const print = (mk.designs || []).reduce((a, d) =>
@@ -8848,7 +8849,7 @@ function AdminClientPrintJobs({ profile }) {
       const total = debitByBatch[b.id] != null ? debitByBatch[b.id] : (plain + dtf);
       const sh = (b.shipments || []).find(s => s && s.payment_mode);
       const payment = sh ? (/cod/i.test(sh.payment_mode) ? "COD" : "Prepaid") : null;
-      out[b.id] = { plain, dtf, total, mockup, firstName, payment };
+      out[b.id] = { plain, dtf, total, mockup, firstName, payment, mkPreview };
     }
     return out;
   }, [batches, rowLines, debitByBatch, mockupByTenant]);
@@ -9462,7 +9463,10 @@ function AdminClientPrintJobs({ profile }) {
                         const sum = summaryByBatch[b.id] || {};
                         return (
                           <div style={{ display: "flex", gap: 11, alignItems: "center" }}>
-                            <div className="pod-thumb">
+                            <div className="pod-thumb"
+                              onClick={sum.mkPreview ? (e) => { e.stopPropagation(); setMockPreview(sum.mkPreview); } : undefined}
+                              style={sum.mkPreview ? { cursor: "zoom-in" } : undefined}
+                              title={sum.mkPreview ? "View mockup" : undefined}>
                               {sum.mockup
                                 ? <img src={sum.mockup} alt="" loading="lazy" />
                                 : <Shirt size={18} style={{ opacity: 0.4 }} />}
@@ -9604,23 +9608,8 @@ function AdminClientPrintJobs({ profile }) {
                             {b.notes && <span style={{ marginLeft: "auto", fontSize: 11, color: "var(--text-muted)" }}>{b.notes}</span>}
                           </div>
                         )}
-                        <div style={{ background: "var(--bg-main)", border: "1px solid var(--border)", borderRadius: 10, padding: 14 }}>
-                          <div className="panel-sub" style={{ marginBottom: 10 }}>ORDER BREAKDOWN <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>· one row per Shopify order · charge ex-GST (GST at recharge)</span></div>
-                          <table className="pod-table" style={{ background: "transparent" }}>
-                            <thead>
-                              <tr>
-                                <th>ORDER</th>
-                                <th>PRODUCT</th>
-                                <th>SIZE</th>
-                                <th>QTY</th>
-                                <th>CHARGE</th>
-                                <th>COURIER</th>
-                                <th>AWB</th>
-                                <th>{velocityTenantIds.has(b.tenant_id) ? "STATUS" : "DESIGN"}</th>
-                                <th>PACK</th>
-                              </tr>
-                            </thead>
-                            <tbody>
+                        <div className="pod-detail-lines">
+                          <div className="panel-sub" style={{ marginBottom: 10 }}>ITEMS <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>· one card per order · charge ex-GST (GST at recharge)</span></div>
                               {/* Build the unified row list:
                                   1. Explode each label_line into one row per order_ref
                                   2. Join the shipment that carries that ref (if any)
@@ -9651,10 +9640,10 @@ function AdminClientPrintJobs({ profile }) {
                                       normRef(ref).includes(_q) || normRef(ship?.awb).includes(_q))
                                   : rowsForBatch;
                                 if (rowsForBatch.length === 0) {
-                                  return <tr><td colSpan={9} className="empty" style={{ padding: 18 }}>No production lines parsed yet.</td></tr>;
+                                  return <div className="empty" style={{ padding: 18 }}>No production lines parsed yet.</div>;
                                 }
                                 if (visibleRows.length === 0) {
-                                  return <tr><td colSpan={9} className="empty" style={{ padding: 18 }}>No rows in this batch match "{orderSearch.trim()}".</td></tr>;
+                                  return <div className="empty" style={{ padding: 18 }}>No rows in this batch match "{orderSearch.trim()}".</div>;
                                 }
                                 // Ship / Print-label actions are per ORDER, but the
                                 // table has one row per (line × ref). Render the action
@@ -9693,6 +9682,9 @@ function AdminClientPrintJobs({ profile }) {
                                   const fromRto    = !!(ref && batchRtoRefs[b.id]?.has(ref));
                                   const rtoSource  = fromRto ? batchRtoRefs[b.id]?.get(ref) : null;
                                   const refCharge  = fromRto ? 0 : Math.round(perPc * refQty * 100) / 100; // ex-GST (GST at recharge)
+                                  // Plain (garment) vs DTF (print) split for the line.
+                                  const garmentPc  = mkRow?.blank ? Number(mkRow.blank.starting_price) || 0 : 0;
+                                  const printPc    = garmentPc > 0 ? Math.max(0, perPc - garmentPc) : 0;
                                   const refPacked  = ref ? !!refsPacked[ref] : !!l.packed_at;
                                   const linePacked = !!l.packed_at;
                                   const canPack    = !refPacked && !linePacked && b.status === "in_production";
@@ -9717,176 +9709,106 @@ function AdminClientPrintJobs({ profile }) {
                                   // still need the Ship button (no AWB yet).
                                   const showTrackAction = ref && !trackShownRefs.has(ref) && !(isSlipOrder && !ship?.awb);
                                   if (showTrackAction) trackShownRefs.add(ref);
+                                  const mk = mockupByTenant[b.tenant_id] && mockupByTenant[b.tenant_id][normProdName(l.product_name)];
+                                  const firstArt = mk && mk.designs && mk.designs[0] && mk.designs[0].url;
+                                  const realMock = mk && mk.mockups && mk.mockups[0];
+                                  const pm = ship?.payment_mode;
+                                  const isCod = pm === "COD" || pm === "Partial";
+                                  const c = ship?.customer;
+                                  const showAddr = c && !(ref && addrShownRefs.has(ref));
+                                  if (showAddr && ref) addrShownRefs.add(ref);
+                                  const addrLine2 = c ? [c.city, c.state, c.pin].filter(Boolean).join(", ") : "";
                                   return (
-                                    <tr
-                                      key={`${l.id}_${ref || "_"}`}
-                                      style={isHit ? {
-                                        background: "color-mix(in srgb, var(--accent, #5b9bff) 14%, transparent)",
-                                        boxShadow: "inset 3px 0 0 var(--accent, #5b9bff)",
-                                      } : undefined}
-                                    >
-                                      <td style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700, verticalAlign: "top", minWidth: 170 }}>
-                                        <div style={{ whiteSpace: "nowrap" }}>{ref || <span style={{ color: "var(--text-muted)" }}>—</span>}</div>
-                                        {(() => {
-                                          const pm = ship?.payment_mode;
-                                          if (!pm) return null;
-                                          const isCod = pm === "COD" || pm === "Partial";
-                                          const col = isCod ? "#f59e0b" : "#10b981";
-                                          return (
-                                            <div style={{ marginTop: 4, display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 7px", borderRadius: 6, background: `color-mix(in srgb, ${col} 16%, transparent)`, border: `1px solid color-mix(in srgb, ${col} 40%, transparent)`, color: col, fontSize: 9.5, fontWeight: 800, letterSpacing: 0.06, textTransform: "uppercase", whiteSpace: "nowrap" }}
-                                              title={isCod ? `Collect ₹${Number(ship.cod_amount || 0).toLocaleString("en-IN")} from the customer on delivery` : "Prepaid — nothing to collect on delivery"}>
-                                              {isCod ? `COD · ₹${Number(ship.cod_amount || 0).toLocaleString("en-IN")}` : "PREPAID"}
-                                            </div>
-                                          );
-                                        })()}
-                                        {fromRto && (
-                                          <div style={{ marginTop: 4, display: "inline-flex", alignItems: "center", gap: 4, padding: "2px 7px", borderRadius: 6, background: "color-mix(in srgb, #10b981 16%, transparent)", border: "1px solid color-mix(in srgb, #10b981 40%, transparent)", color: "#10b981", fontSize: 9.5, fontWeight: 800, letterSpacing: 0.06, textTransform: "uppercase", whiteSpace: "nowrap" }} title={rtoSource ? `Originally returned from order ${rtoSource}` : "Pulled from RTO stock"}>
-                                            FROM RTO{rtoSource ? ` · ${rtoSource}` : ""}
+                                    <div className="pod-line-card" key={`${l.id}_${ref || "_"}`}
+                                      style={isHit ? { boxShadow: "inset 3px 0 0 var(--accent, #5b9bff)" } : undefined}>
+                                      <div className="pod-lc-top">
+                                        <button type="button" className="pod-lc-thumb" title="View mockup"
+                                          onClick={() => mk && setMockPreview({ name: l.product_name, blank: mk.blank, designs: mk.designs, mockups: mk.mockups })}>
+                                          {realMock
+                                            ? <img src={realMock} alt={l.product_name} loading="lazy" />
+                                            : mk?.blank
+                                              ? <SavedProductMockup blank={mk.blank} designs={mk.designs} />
+                                              : firstArt
+                                                ? <img src={firstArt} alt={l.product_name} loading="lazy" style={{ objectFit: "contain" }} />
+                                                : <Shirt size={18} style={{ opacity: 0.4 }} />}
+                                        </button>
+                                        <div className="pod-lc-main">
+                                          <div className="pod-lc-name">{l.product_name}</div>
+                                          <div className="pod-lc-badges">
+                                            {mk && (mk.designs && mk.designs.length ? <MethodBadge designs={mk.designs} /> : (mk.blank ? <BlankBadge /> : null))}
+                                            <span className="pod-lc-sq">Size {l.size || "—"} · ×{refQty}</span>
                                           </div>
-                                        )}
-                                        {(() => {
-                                          const c = ship?.customer;
-                                          if (!c || (ref && addrShownRefs.has(ref))) return null;
-                                          if (ref) addrShownRefs.add(ref);
-                                          const line2 = [c.city, c.state, c.pin].filter(Boolean).join(", ");
-                                          const hasAny = c.name || c.address || line2 || c.phone;
-                                          if (!hasAny) return null;
-                                          return (
-                                            <div style={{ marginTop: 7, fontFamily: "var(--font-sans, inherit)", fontWeight: 400, fontSize: 11, color: "var(--text-muted)", lineHeight: 1.5, whiteSpace: "normal", maxWidth: 230 }}>
-                                              <div style={{ fontSize: 9, fontWeight: 800, letterSpacing: "0.1em", textTransform: "uppercase", color: "var(--text-muted)", opacity: 0.7, marginBottom: 2 }}>Ship to</div>
-                                              {c.name && <div style={{ fontWeight: 700, color: "var(--text)" }}>{c.name}</div>}
-                                              {c.address ? <div>{c.address}</div> : <div style={{ color: "var(--ink-amber)" }}>address missing — upload export</div>}
-                                              {line2 && <div>{line2}</div>}
-                                              {c.phone && <div style={{ marginTop: 2 }}>📞 {c.phone}</div>}
-                                            </div>
-                                          );
-                                        })()}
-                                      </td>
-                                      <td>
-                                        {(() => {
-                                          const mk = mockupByTenant[b.tenant_id] && mockupByTenant[b.tenant_id][normProdName(l.product_name)];
-                                          const firstArt = mk && mk.designs && mk.designs[0] && mk.designs[0].url;
-                                          const realMock = mk && mk.mockups && mk.mockups[0];
-                                          return (
-                                            <span style={{ display: "inline-flex", alignItems: "center", gap: 9, minWidth: 0 }}>
-                                              {mk ? (
-                                                <button type="button" title="Open product mockup"
-                                                  onClick={() => setMockPreview({ name: l.product_name, blank: mk.blank, designs: mk.designs, mockups: mk.mockups })}
-                                                  style={{ flexShrink: 0, width: 46, height: 46, padding: realMock || !mk.blank ? 0 : 0, borderRadius: 8, overflow: "hidden", background: "var(--bg-elevated)", border: "1px solid var(--border)", cursor: "pointer", lineHeight: 0, display: "grid", placeItems: "center" }}>
-                                                  {realMock
-                                                    ? <img src={realMock} alt={l.product_name} loading="lazy" style={{ width: "100%", height: "100%", objectFit: "cover" }} />
-                                                    : mk.blank
-                                                    ? <SavedProductMockup blank={mk.blank} designs={mk.designs} />
-                                                    : <img src={firstArt} alt={l.product_name} loading="lazy" style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }} />}
-                                                </button>
-                                              ) : (
-                                                <span style={{ flexShrink: 0, width: 46, height: 46, borderRadius: 8, background: "var(--bg-elevated)", border: "1px solid var(--border)", display: "grid", placeItems: "center", color: "var(--text-muted)" }}><Shirt size={16} /></span>
-                                              )}
-                                              <span style={{ minWidth: 0, display: "inline-flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                                                <span>{l.product_name}</span>
-                                                {mk && (mk.designs && mk.designs.length
-                                                  ? <MethodBadge designs={mk.designs} />
-                                                  : (mk.blank ? <BlankBadge /> : null))}
-                                              </span>
-                                            </span>
-                                          );
-                                        })()}
-                                      </td>
-                                      <td>{l.size || "—"}</td>
-                                      <td>{refQty}</td>
-                                      <td style={{ fontFamily: "var(--font-mono)", whiteSpace: "nowrap" }}>
-                                        {fromRto
-                                          ? <span style={{ color: "#10b981", fontWeight: 600 }} title="Article pulled from existing RTO inventory — no production charge">₹0<br/><span style={{ fontSize: 10, fontWeight: 400, color: "var(--text-muted)" }}>RTO reused</span></span>
-                                          : <>₹{refCharge.toLocaleString("en-IN")}</>}
-                                        {sellPerPc != null && (
-                                          <div style={{ fontSize: 10, fontWeight: 400, color: "var(--text-muted)", marginTop: 2 }} title="Client's selling price (per piece)">
-                                            sells @ ₹{sellPerPc.toLocaleString("en-IN")}
-                                          </div>
-                                        )}
-                                      </td>
-                                      <td style={{ fontSize: 12 }}>{ship?.courier || <span style={{ color: "var(--text-muted)" }}>—</span>}</td>
-                                      <td style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
-                                        {ship?.awb ? (
-                                          <a href={ship.track_url || trackingUrl(ship.courier, ship.awb)} target="_blank" rel="noreferrer" style={{ color: "inherit", display: "inline-flex", alignItems: "center", gap: 4 }}>
-                                            {ship.awb} <ExternalLink size={10}/>
-                                          </a>
-                                        ) : <span style={{ color: "var(--text-muted)" }}>—</span>}
-                                        {!velocityTenantIds.has(b.tenant_id) && ship?.ship_status && (
-                                          <div style={{ marginTop: 5 }}><ShipStatusBadge ship={ship} /></div>
-                                        )}
-                                        {(showShipAction || showTrackAction) && (
-                                          <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6, alignItems: "flex-start" }}>
-                                            {showShipAction && (ship?.awb ? (
-                                              <button
-                                                className="btn-ghost sm"
-                                                disabled={labelBusy === ship.awb}
-                                                onClick={() => printLabel(b, ref, ship.awb)}
-                                                title="Download Delhivery 4x6 thermal label"
-                                              >
-                                                {labelBusy === ship.awb ? <Loader2 size={11} className="spin"/> : <Printer size={11}/>} Print label
-                                              </button>
-                                            ) : (
-                                              <button
-                                                className="btn-primary sm"
-                                                onClick={() => setShipModal({ batch: b, ref, ship })}
-                                                title="Ship from Aviva (Badli) via Delhivery"
-                                              >
-                                                <Truck size={11}/> Ship
-                                              </button>
-                                            ))}
-                                            {showTrackAction && (
-                                              <button
-                                                className="btn-ghost sm"
-                                                onClick={() => setTrackModal({ batch: b, ref, ship })}
-                                                title="Set the delivery partner & AWB manually (client's own courier)"
-                                              >
-                                                <Truck size={11}/> {ship?.awb ? "Edit tracking" : "Add tracking"}
-                                              </button>
-                                            )}
-                                          </div>
-                                        )}
-                                      </td>
-                                      <td>
+                                        </div>
+                                        <div className="pod-lc-charge">
+                                          {fromRto
+                                            ? <span style={{ color: "#10b981", fontWeight: 700 }} title="Pulled from RTO stock — no charge">₹0<div style={{ fontSize: 10, fontWeight: 400, color: "var(--text-muted)" }}>RTO reused</div></span>
+                                            : <><strong>₹{refCharge.toLocaleString("en-IN")}</strong>
+                                                {garmentPc > 0 && <div className="pod-lc-split">Plain ₹{Math.round(garmentPc * refQty).toLocaleString("en-IN")} · DTF ₹{Math.round(printPc * refQty).toLocaleString("en-IN")}</div>}
+                                                {sellPerPc != null && <div className="pod-lc-sell">sells @ ₹{sellPerPc.toLocaleString("en-IN")}</div>}</>}
+                                        </div>
+                                      </div>
+
+                                      <div className="pod-lc-meta">
+                                        <span className="pod-lc-ref">{ref || "—"}</span>
+                                        {pm && <span className="pod-lc-pill" style={{ color: isCod ? "#f59e0b" : "#10b981", borderColor: isCod ? "#f59e0b" : "#10b981" }} title={isCod ? `Collect ₹${Number(ship.cod_amount || 0).toLocaleString("en-IN")} on delivery` : "Prepaid — nothing to collect"}>{isCod ? `COD · ₹${Number(ship.cod_amount || 0).toLocaleString("en-IN")}` : "PREPAID"}</span>}
+                                        {fromRto && <span className="pod-lc-pill" style={{ color: "#10b981", borderColor: "#10b981" }} title={rtoSource ? `From order ${rtoSource}` : "From RTO stock"}>FROM RTO{rtoSource ? ` · ${rtoSource}` : ""}</span>}
+                                      </div>
+
+                                      {showAddr && (c.name || c.address || addrLine2 || c.phone) && (
+                                        <div className="pod-lc-ship">
+                                          <div className="pod-lc-lbl">Ship to</div>
+                                          {c.name && <div style={{ fontWeight: 700, color: "var(--text)" }}>{c.name}</div>}
+                                          {c.address ? <div>{c.address}</div> : <div style={{ color: "var(--ink-amber)" }}>address missing — upload export</div>}
+                                          {addrLine2 && <div>{addrLine2}</div>}
+                                          {c.phone && <div style={{ marginTop: 2 }}>📞 {c.phone}</div>}
+                                        </div>
+                                      )}
+
+                                      <div className="pod-lc-designs">
                                         {velocityTenantIds.has(b.tenant_id) ? (
-                                          /* Live Velocity status pill for Balleti (and any future
-                                             Velocity-connected tenant). Reuses the same component
-                                             that powers the per-AWB tracker on AdminClientsDetail. */
                                           <VelocityStatus tr={ship?.awb ? trackingByAwb[ship.awb] : null} sh={ship} />
                                         ) : rowDesigns.length ? (
-                                          /* One link per saved placement so the floor can open
-                                             the Front AND Back (and sleeves) — not just the first. */
-                                          <span style={{ display: "inline-flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
-                                            {rowDesigns.map((d, di) => (
-                                              <a key={di} className="btn-ghost sm" href={d.url} target="_blank" rel="noreferrer" title={`Open ${prettyPlacementLabel(d.placement)} design file`}>
-                                                <ExternalLink size={11}/> {prettyPlacementLabel(d.placement)}
-                                              </a>
-                                            ))}
-                                          </span>
+                                          rowDesigns.map((d, di) => (
+                                            <a key={di} className="btn-ghost sm" href={d.url} target="_blank" rel="noreferrer" title={`Open ${prettyPlacementLabel(d.placement)} design file`}>
+                                              <ExternalLink size={11}/> {prettyPlacementLabel(d.placement)}
+                                            </a>
+                                          ))
                                         ) : (
                                           l.design_link
-                                            ? <a className="btn-ghost sm" href={l.design_link} target="_blank" rel="noreferrer"><ExternalLink size={11}/> open</a>
-                                            : <span style={{ color: "var(--ink-amber)", fontSize: 12 }}>missing</span>
+                                            ? <a className="btn-ghost sm" href={l.design_link} target="_blank" rel="noreferrer"><ExternalLink size={11}/> design</a>
+                                            : <span style={{ color: "var(--ink-amber)", fontSize: 11 }}>design missing</span>
                                         )}
-                                      </td>
-                                      <td>
+                                      </div>
+
+                                      {(ship?.awb || (!velocityTenantIds.has(b.tenant_id) && ship?.ship_status)) && (
+                                        <div className="pod-lc-awb">
+                                          {ship?.courier && <span style={{ color: "var(--text-muted)" }}>{ship.courier}</span>}
+                                          {ship?.awb && <a href={ship.track_url || trackingUrl(ship.courier, ship.awb)} target="_blank" rel="noreferrer" style={{ color: "inherit", display: "inline-flex", alignItems: "center", gap: 4, fontFamily: "var(--font-mono)" }}>{ship.awb} <ExternalLink size={10}/></a>}
+                                          {!velocityTenantIds.has(b.tenant_id) && ship?.ship_status && <ShipStatusBadge ship={ship} />}
+                                        </div>
+                                      )}
+
+                                      <div className="pod-lc-actions">
                                         {refPacked
-                                          ? <span style={{ fontSize: 11, fontWeight: 700, color: "var(--ink-green)", display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap" }}><Check size={12}/> PACKED</span>
+                                          ? <span style={{ fontSize: 11, fontWeight: 700, color: "var(--ink-green)", display: "inline-flex", alignItems: "center", gap: 4 }}><Check size={12}/> PACKED</span>
                                           : canPack
-                                            ? <button
-                                                className="btn-primary sm"
-                                                disabled={packBusy === busyKey || packBusy === l.id}
-                                                onClick={() => wholeLine ? packLine(b, l) : packRef(b, l, ref)}
-                                              >
-                                                <Package size={12}/> {(packBusy === busyKey || packBusy === l.id) ? "…" : "Packed"}
-                                              </button>
-                                            : <span style={{ fontSize: 11, color: "var(--text-muted)" }}>—</span>}
-                                      </td>
-                                    </tr>
+                                            ? <button className="btn-primary sm" disabled={packBusy === busyKey || packBusy === l.id} onClick={() => wholeLine ? packLine(b, l) : packRef(b, l, ref)}><Package size={12}/> {(packBusy === busyKey || packBusy === l.id) ? "…" : "Mark packed"}</button>
+                                            : null}
+                                        {showShipAction && (ship?.awb ? (
+                                          <button className="btn-ghost sm" disabled={labelBusy === ship.awb} onClick={() => printLabel(b, ref, ship.awb)} title="Download Delhivery 4x6 label">
+                                            {labelBusy === ship.awb ? <Loader2 size={11} className="spin"/> : <Printer size={11}/>} Print label
+                                          </button>
+                                        ) : (
+                                          <button className="btn-primary sm" onClick={() => setShipModal({ batch: b, ref, ship })} title="Ship from Aviva (Badli) via Delhivery"><Truck size={11}/> Ship</button>
+                                        ))}
+                                        {showTrackAction && (
+                                          <button className="btn-ghost sm" onClick={() => setTrackModal({ batch: b, ref, ship })} title="Set courier & AWB manually (client's own courier)"><Truck size={11}/> {ship?.awb ? "Edit tracking" : "Add tracking"}</button>
+                                        )}
+                                      </div>
+                                    </div>
                                   );
                                 });
                               })()}
-                            </tbody>
-                          </table>
                           {b.status === "uploaded" && (
                             <div style={{ fontSize: 11, color: "var(--text-muted)", marginTop: 6 }}>Send the order for production to start packing lines.</div>
                           )}
@@ -18016,6 +17938,29 @@ html, body {
 .pod-drawer { position: fixed; top: 0; right: 0; height: 100vh; width: min(34vw, 560px); min-width: 380px; background: var(--bg-panel, var(--bg-main)); border-left: 1px solid var(--border); z-index: 1201; display: flex; flex-direction: column; box-shadow: -16px 0 48px rgba(0,0,0,0.28); animation: podSlide .24s cubic-bezier(.22,.61,.36,1); text-align: left; }
 .pod-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .pod-drawer-body { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 18px 20px; font-size: 12px; }
+.pod-detail-lines { display: flex; flex-direction: column; gap: 12px; }
+.pod-line-card { border: 1px solid var(--border); border-radius: 12px; padding: 14px; background: var(--bg-main); display: flex; flex-direction: column; gap: 10px; }
+.pod-line-card .btn-ghost.sm, .pod-line-card .btn-primary.sm { font-size: 11px; }
+.pod-lc-top { display: flex; gap: 12px; align-items: flex-start; }
+.pod-lc-thumb { width: 54px; height: 54px; flex-shrink: 0; border-radius: 10px; overflow: hidden; background: var(--bg-elevated); border: 1px solid var(--border); cursor: zoom-in; display: grid; place-items: center; padding: 0; }
+.pod-lc-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pod-lc-main { flex: 1; min-width: 0; }
+.pod-lc-name { font-weight: 700; font-size: 13.5px; line-height: 1.35; }
+.pod-lc-badges { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 5px; }
+.pod-lc-sq { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+.pod-lc-charge { text-align: right; flex-shrink: 0; font-family: var(--font-mono); }
+.pod-lc-charge strong { font-size: 15px; }
+.pod-lc-split { font-size: 10.5px; color: var(--text-muted); margin-top: 2px; white-space: nowrap; }
+.pod-lc-sell { font-size: 10px; color: var(--text-muted); margin-top: 1px; white-space: nowrap; }
+.pod-lc-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pod-lc-ref { font-family: var(--font-mono); font-size: 11.5px; font-weight: 700; }
+.pod-lc-pill { display: inline-block; font-size: 9px; font-weight: 800; letter-spacing: 0.05em; text-transform: uppercase; padding: 2px 7px; border-radius: 999px; border: 1px solid; white-space: nowrap; background: transparent; }
+.pod-lc-ship { font-size: 11.5px; color: var(--text-muted); line-height: 1.5; background: var(--bg-elevated); border-radius: 8px; padding: 9px 11px; }
+.pod-lc-lbl { font-size: 9px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.7; margin-bottom: 3px; }
+.pod-lc-designs { display: flex; flex-wrap: wrap; gap: 6px; }
+.pod-lc-awb { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 11.5px; }
+.pod-lc-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.pod-lc-actions:empty { display: none; }
 @keyframes podSlide { from { transform: translateX(100%); } to { transform: translateX(0); } }
 @keyframes podFade { from { opacity: 0; } to { opacity: 1; } }
 @media (max-width: 900px) { .pod-drawer { width: 92vw; min-width: 0; } }
