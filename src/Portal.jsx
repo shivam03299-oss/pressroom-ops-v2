@@ -4410,6 +4410,57 @@ function PortalVelocityChip({ tr }) {
   );
 }
 
+// Per-order cost breakdown — plain (garment) · print · shipping · tax · total.
+// Production is ex-GST in the wallet (5% GST is collected at top-up); shipping
+// carries 18% GST in the order debit. The "Total" is the full order value incl
+// all GST; the note says what actually debits the balance.
+export function computeOrderBreakdown(lines, tenantId, ctx, shipMode = "Surface") {
+  let plain = 0, print = 0, production = 0;
+  for (const l of (lines || [])) {
+    const b = lineCostBreakdown(l, tenantId, ctx);
+    plain += b.garmentTotal; print += b.printTotal; production += b.productionTotal;
+  }
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const prodBase = plain + print + production;
+  const shipBase = chargesStandardShipping(tenantId) ? shippingBase(shipMode || "Surface", "Prepaid") : 0;
+  const prodGst = r2(prodBase * 0.05);
+  const shipGst = r2(shipBase * 0.18);
+  return {
+    plain, print, production, prodBase, shipBase, prodGst, shipGst,
+    tax: r2(prodGst + shipGst),
+    total: r2(prodBase + shipBase + prodGst + shipGst),
+    walletDebit: r2(prodBase + shipBase + shipGst), // production GST already paid at recharge
+  };
+}
+
+function OrderCostBreakdown({ lines, tenantId, ctx, shipMode, note = true }) {
+  const b = computeOrderBreakdown(lines, tenantId, ctx, shipMode);
+  const inr = (n) => "₹" + (Number(n) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const row = (k, v, strong) => (
+    <div style={{ display: "flex", justifyContent: "space-between", padding: "4px 0", fontSize: strong ? 14 : 12.5,
+      fontWeight: strong ? 800 : 500, color: strong ? "var(--pt-text-strong)" : "var(--pt-text)" }}>
+      <span>{k}</span><span style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>{inr(v)}</span>
+    </div>
+  );
+  return (
+    <div style={{ border: "1px solid var(--pt-border)", borderRadius: 10, padding: "10px 14px", background: "var(--pt-bg-elev, var(--pt-bg))" }}>
+      <div style={{ fontSize: 10.5, letterSpacing: "0.12em", fontWeight: 800, color: "var(--pt-text-muted)", marginBottom: 4 }}>CHARGE BREAKDOWN</div>
+      {b.plain > 0 && row("Plain (garment)", b.plain)}
+      {b.print > 0 && row("Print", b.print)}
+      {b.production > 0 && row("Production", b.production)}
+      {b.shipBase > 0 && row("Shipping", b.shipBase)}
+      {row("Tax (GST)", b.tax)}
+      <div style={{ borderTop: "1px solid var(--pt-border)", marginTop: 4, paddingTop: 2 }}>{row("Total (incl GST)", b.total, true)}</div>
+      {note && (
+        <div style={{ fontSize: 10.5, color: "var(--pt-text-muted)", marginTop: 6, lineHeight: 1.45 }}>
+          Production GST (5%) is collected when you top up your wallet · this order debits <b>{inr(b.walletDebit)}</b> from your balance
+          {b.shipBase > 0 ? " (production ex-GST + shipping incl 18% GST)" : ""}.
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, refreshBatches, initialUpload = null }) {
   // initialUpload ("slips" | "labels") deep-links straight into the uploader
   // (e.g. the "Upload Packing Slips" sidebar item mounts this with "slips").
@@ -4770,6 +4821,12 @@ function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, re
                             <span>Total</span>
                             <span className="pt-ship-amt">{fmt(grandTotal)}</span>
                           </div>
+                        </div>
+                      )}
+                      {expanded.lines?.length > 0 && (
+                        <div style={{ marginTop: 12 }}>
+                          <OrderCostBreakdown lines={expanded.lines} tenantId={myTenant} ctx={priceCtx}
+                            shipMode={expanded.shipments?.[0]?.shipping_mode} />
                         </div>
                       )}
                     </div>
@@ -5260,6 +5317,12 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
               <button className="pt-link" onClick={() => goto?.("products")} style={{ background: "none", border: "none", color: "var(--pt-accent)", cursor: "pointer", padding: 0 }}>My Products</button> so it ships correctly.
             </div>
           )}
+        </section>
+      )}
+
+      {parsed && totals && parsed.lines.length > 0 && (
+        <section className="pt-panel" style={{ marginTop: 14, padding: 16 }}>
+          <OrderCostBreakdown lines={parsed.lines} tenantId={tenantId} ctx={priceCtx} shipMode={shipMode} />
         </section>
       )}
 
