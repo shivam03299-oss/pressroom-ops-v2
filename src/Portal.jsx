@@ -4688,7 +4688,26 @@ function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, re
                     const n = (l.order_refs || []).length || 1;
                     return Math.max(1, Math.floor((l.qty || 0) / n));
                   };
-                  const grandTotal = shipments.reduce((s, sh) => s + (linesByRef[sh.order_ref] || []).reduce((ss, l) => ss + piecePrice(l) * refQty(l, sh.order_ref), 0), 0);
+                  // Attribute lines to each shipment by that shipment's OWN items[]
+                  // when present — so multiple parcels of the same order_ref don't
+                  // each show (and double-charge) the whole order. Falls back to
+                  // the order_ref grouping for legacy shipments with no items[].
+                  const nrm = (v) => String(v || "").trim().toLowerCase();
+                  const ikey = (p, sz) => `${nrm(p)}|${nrm(sz)}`;
+                  const anyShipItems = shipments.some(sh => (sh.items || []).length > 0);
+                  const itemsForShip = (sh) => {
+                    if (!anyShipItems) return linesByRef[sh.order_ref] || [];
+                    const keys = new Set((sh.items || []).map(it => ikey(it.productName || it.product_name, it.size)));
+                    return (linesByRef[sh.order_ref] || expanded.lines).filter(l => keys.has(ikey(l.product_name, l.size)));
+                  };
+                  const shipQty = (sh, l) => {
+                    if (anyShipItems) {
+                      const it = (sh.items || []).find(it => ikey(it.productName || it.product_name, it.size) === ikey(l.product_name, l.size));
+                      if (it) return Number(it.qty) || 0;
+                    }
+                    return refQty(l, sh.order_ref);
+                  };
+                  const grandTotal = shipments.reduce((s, sh) => s + itemsForShip(sh).reduce((ss, l) => ss + piecePrice(l) * shipQty(sh, l), 0), 0);
                   const fmt = (n) => <><span className="pt-rs">₹</span>{n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</>;
                   return (
                     <div className="pt-ordc-body">
@@ -4700,8 +4719,8 @@ function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, re
                       ) : (
                         <div className="pt-ship-list">
                           {shipments.map((sh, i) => {
-                            const items = linesByRef[sh.order_ref] || [];
-                            const shipTotal = items.reduce((s, l) => s + piecePrice(l) * refQty(l, sh.order_ref), 0);
+                            const items = itemsForShip(sh);
+                            const shipTotal = items.reduce((s, l) => s + piecePrice(l) * shipQty(sh, l), 0);
                             const allPacked = items.length > 0 && items.every(l => l.packed_at);
                             const statusEl = (() => {
                               if (items.length === 0) return <span className="pt-mp-empty" style={{ fontSize: 11 }}>—</span>;
@@ -4735,7 +4754,7 @@ function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, re
                                     <span className="pt-ship-k">Items</span>
                                     <span className="pt-ship-v">
                                       {items.length === 0 ? "—" : items.map((l, j) => (
-                                        <div key={j}>{l.product_name} <span className="pt-mp-empty">· {l.size || "—"} × {refQty(l, sh.order_ref)}</span></div>
+                                        <div key={j}>{l.product_name} <span className="pt-mp-empty">· {l.size || "—"} × {shipQty(sh, l)}</span></div>
                                       ))}
                                     </span>
                                   </div>
