@@ -1626,6 +1626,46 @@ export async function saveLabelBatch({ batchDate, files, shipments, products = [
   return lastBatch;
 }
 
+// Apply a Shopify Orders CSV export to the caller's label batches: stamp each
+// order's real payment mode (+ COD amount) onto its shipment, matched by order
+// code. Updating the shipment fires the shipping-reconciliation trigger, which
+// drops any COD-assumed shipping charge to the Prepaid rate (forward + RTO).
+// Returns { rows, matched, updated }.
+export async function enrichBatchesFromOrdersExport(file) {
+  const { tenantId } = await myTenantId();
+  const { rows, errors } = await parseOrdersCsv(file);
+  if (errors && errors.length) throw new Error(errors.join("\n"));
+  const norm = (r) => String(r || "").replace(/^#+/, "").trim().toLowerCase();
+  const byRef = new Map();
+  for (const r of (rows || [])) { const k = norm(r.order_ref); if (k && r.payment_mode) byRef.set(k, r); }
+  if (byRef.size === 0) throw new Error("No payment info found in that export. Make sure it's the Shopify Orders CSV (with Financial Status / Payment Method).");
+
+  const { data: batches, error } = await supabase.from("label_batches")
+    .select("id, order_code, shipments").eq("tenant_id", tenantId).neq("status", "cancelled");
+  if (error) throw error;
+
+  let matched = 0, updated = 0;
+  for (const b of (batches || [])) {
+    const row = byRef.get(norm(b.order_code));
+    if (!row) continue;
+    matched++;
+    const ships = Array.isArray(b.shipments) ? b.shipments : [];
+    let changed = false;
+    const next = ships.map(s => {
+      if (!s) return s;
+      if (s.payment_mode === row.payment_mode && (row.cod_amount == null || s.cod_amount === row.cod_amount)) return s;
+      changed = true;
+      return { ...s, payment_mode: row.payment_mode, shipping_paymode_known: true,
+               ...(row.cod_amount != null ? { cod_amount: row.cod_amount } : {}) };
+    });
+    if (changed) {
+      const { error: uErr } = await supabase.from("label_batches").update({ shipments: next }).eq("id", b.id);
+      if (!uErr) updated++;
+    }
+  }
+  return { rows: rows?.length || 0, matched, updated };
+}
+
 // List batches. RLS scopes clients to their own tenant; admins see all.
 // When tenantId is omitted, resolve it from the caller's profile and
 // scope the query to it. This prevents a cross-tenant leak when an

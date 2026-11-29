@@ -21,7 +21,7 @@ import {
   uploadDesignFile, saveClientProducts, listMyClientProducts, deleteClientProduct, updateClientProduct,
   parseLabelFiles, parsePackingSlipFiles, rollupLabelLines, saveLabelBatch, listLabelBatches, listLabelLines,
   estimateLabelBatchCost, pieceCostInclGst, lineCostBreakdown, buildPriceCtx, orderDigitising, listDigitisedDesignKeys, listMyLabelLines,
-  chargesStandardShipping, shipmentShipping, shippingBase, SHIPPING_RATES,
+  chargesStandardShipping, shipmentShipping, shippingBase, SHIPPING_RATES, enrichBatchesFromOrdersExport,
   signLabelFileUrl, trackingUrl, LABEL_STATUS, listWalletTxns, GST_RATE,
   listMyTickets, createTicket, addTicketMessage, setTicketStatus,
   myTenantId, fetchTenant, updateTenantBilling, updateTenantBank,
@@ -4417,6 +4417,7 @@ function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, re
   const [uploadKind, setUploadKind] = useState(initialUpload || "labels"); // "labels" | "slips"
   const openUpload = (kind) => { setUploadKind(kind); setMode("upload"); };
   const [expanded, setExpanded] = useState(null); // { id, lines, shipments }
+  const [exportMsg, setExportMsg] = useState(null); // orders-export upload result
   const loaded = batchesLoaded;
   const loadBatches = useCallback(() => { refreshBatches && refreshBatches(); }, [refreshBatches]);
 
@@ -4564,6 +4565,21 @@ function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, re
       <div className="pt-cat-toolbar">
         <div className="pt-cat-pills"><span className="pt-cat-pill on">{orders.length} batch{orders.length === 1 ? "" : "es"}</span></div>
         <div style={{ marginLeft: "auto", display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input id="orders-export-csv" type="file" accept=".csv,text/csv" style={{ display: "none" }}
+            onChange={async (e) => {
+              const file = e.target.files?.[0]; e.target.value = "";
+              if (!file) return;
+              setExportMsg({ loading: true });
+              try {
+                const r = await enrichBatchesFromOrdersExport(file);
+                setExportMsg({ ok: true, text: `Matched ${r.matched} order${r.matched === 1 ? "" : "s"}, updated ${r.updated}. COD/Prepaid resolved — any prepaid shipping was credited back.` });
+                loadBatches();
+              } catch (err) { setExportMsg({ ok: false, text: err.message || String(err) }); }
+            }} />
+          <button className="pt-btn-ghost pt-btn-sm" onClick={() => document.getElementById("orders-export-csv")?.click()}
+            title="Upload your Shopify Orders CSV export — resolves COD vs Prepaid and credits back shipping on prepaid orders.">
+            <FileText size={13}/> Upload orders export
+          </button>
           <button className="pt-btn-ghost pt-btn-sm" onClick={() => openUpload("slips")}>
             <FileText size={13}/> Upload packing slips
           </button>
@@ -4572,6 +4588,14 @@ function Orders({ myProducts = [], goto, batches = [], batchesLoaded = false, re
           </button>
         </div>
       </div>
+      {exportMsg && (
+        <div style={{ margin: "0 0 12px", padding: "10px 14px", borderRadius: 10, fontSize: 13,
+          border: "1px solid " + (exportMsg.ok === false ? "var(--pt-danger,#c0392b)" : "var(--pt-border)"),
+          background: "var(--pt-bg-elev, var(--pt-bg))",
+          color: exportMsg.ok === false ? "var(--pt-danger,#c0392b)" : "var(--pt-text-strong)" }}>
+          {exportMsg.loading ? "Reading your orders export…" : exportMsg.text}
+        </div>
+      )}
 
       {orders.length === 0 ? (
         <div className="pt-os pt-rise">
