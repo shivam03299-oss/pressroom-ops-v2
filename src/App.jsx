@@ -282,7 +282,12 @@ function renderInvoiceHTML(inv) {
   const roundOff = Number(meta.roundOff || 0);
   const sub = Number(inv.subtotal) || 0;
   const total = Number(inv.total) || 0;
-  const totalTax = intra ? cgst + sgst : igst;
+  // Mixed-GST invoices (e.g. 18% print-only + 5% POD) carry meta.taxGroups =
+  // [{rate, sac, taxable, tax}], one per rate — rendered as multiple HSN rows.
+  const groups = Array.isArray(meta.taxGroups) && meta.taxGroups.length
+    ? meta.taxGroups.map(g => ({ rate: Number(g.rate) || 0, sac: g.sac || sac, taxable: Number(g.taxable) || 0, tax: Number(g.tax) || 0 }))
+    : null;
+  const totalTax = groups ? groups.reduce((s, g) => s + g.tax, 0) : (intra ? cgst + sgst : igst);
   const totalQty = lines.reduce((s, l) => s + Number(l.qty || 0), 0);
   const blended = totalQty > 0 ? sub / totalQty : 0;
   const amtWords = numberToWordsINR(total);
@@ -319,22 +324,28 @@ function renderInvoiceHTML(inv) {
   }
   const countLabel = `${lines.length} ${lines.length === 1 ? "item" : "items"}`;
 
-  const taxRowsRight = intra
+  const taxRowsRight = groups
+    ? groups.map(g => `<div class="tx-row"><span>IGST @ ${g.rate}%</span><b>${money(g.tax)}</b></div>`).join("")
+    : intra
     ? `<div class="tx-row"><span>CGST @ ${cgstPct}%</span><b>${money(cgst)}</b></div>
        <div class="tx-row"><span>SGST @ ${sgstPct}%</span><b>${money(sgst)}</b></div>`
     : `<div class="tx-row"><span>IGST @ ${igstPct}%</span><b>${money(igst)}</b></div>`;
   const roundOffRight = roundOff !== 0 ? `<div class="tx-row"><span>Round Off</span><b>${roundOff > 0 ? "+" : ""}${money(roundOff)}</b></div>` : "";
 
-  const hsnHead = intra
-    ? `<tr><th>SAC</th><th class="right">TAXABLE VALUE</th><th class="right">CGST</th><th class="right">SGST</th><th class="right">TOTAL TAX</th></tr>`
-    : `<tr><th>SAC</th><th class="right">TAXABLE VALUE</th><th class="right">IGST</th><th class="right">TOTAL TAX</th></tr>`;
-  const hsnBody = intra
+  const hsnHead = (groups || !intra)
+    ? `<tr><th>SAC</th><th class="right">TAXABLE VALUE</th><th class="right">IGST</th><th class="right">TOTAL TAX</th></tr>`
+    : `<tr><th>SAC</th><th class="right">TAXABLE VALUE</th><th class="right">CGST</th><th class="right">SGST</th><th class="right">TOTAL TAX</th></tr>`;
+  const hsnBody = groups
+    ? groups.map(g => `<tr><td>${esc(g.sac)}</td><td class="right">${money(g.taxable)}</td><td class="right">${g.rate}%&nbsp;&nbsp;${money(g.tax)}</td><td class="right">${money(g.tax)}</td></tr>`).join("")
+    : intra
     ? `<tr><td>${esc(sac)}</td><td class="right">${money(sub)}</td><td class="right">${cgstPct}%&nbsp;&nbsp;${money(cgst)}</td><td class="right">${sgstPct}%&nbsp;&nbsp;${money(sgst)}</td><td class="right">${money(totalTax)}</td></tr>`
     : `<tr><td>${esc(sac)}</td><td class="right">${money(sub)}</td><td class="right">${igstPct}%&nbsp;&nbsp;${money(igst)}</td><td class="right">${money(totalTax)}</td></tr>`;
 
   const billingPeriodRow = meta.billingPeriod ? `<div class="hd-meta-row"><span>Billing Period</span><b>${esc(meta.billingPeriod)}</b></div>` : "";
   const basisNote = meta.basisNote ? `<div class="ft-note"><b>Basis of billing —</b> ${esc(meta.basisNote)}</div>` : "";
-  const taxNote = intra
+  const taxNote = groups
+    ? `<b>Tax —</b> Inter-state supply; IGST @ ${groups.map(g => `${g.rate}%`).join(" & ")} — 18% on DTF printing (job-work), 5% on print-on-demand (garment + print).`
+    : intra
     ? `<b>Tax —</b> Intra-state supply within ${esc(BUSINESS.stateName)}; CGST ${cgstPct}% + SGST ${sgstPct}%. If the recipient is registered outside ${esc(BUSINESS.stateName)}, replace with IGST @ ${((cgstPct + sgstPct) || 18)}%.`
     : `<b>Tax —</b> Inter-state supply; IGST @ ${igstPct}%.`;
   const bankBranch = BUSINESS.bank.branch ? `${BUSINESS.bank.name} — ${BUSINESS.bank.branch}` : BUSINESS.bank.name;
