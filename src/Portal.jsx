@@ -4410,27 +4410,17 @@ function PortalVelocityChip({ tr }) {
   );
 }
 
-// Per-order cost breakdown — plain (garment) · print · shipping · tax · total.
-// Production is ex-GST in the wallet (5% GST is collected at top-up); shipping
-// carries 18% GST in the order debit. The "Total" is the full order value incl
-// all GST; the note says what actually debits the balance.
+// Per-order cost breakdown — plain (garment) · print · shipping · total, all
+// EX-GST. GST is charged ONLY when the wallet is topped up, never on an order.
 export function computeOrderBreakdown(lines, tenantId, ctx, shipMode = "Surface") {
   let plain = 0, print = 0, production = 0;
   for (const l of (lines || [])) {
     const b = lineCostBreakdown(l, tenantId, ctx);
     plain += b.garmentTotal; print += b.printTotal; production += b.productionTotal;
   }
-  const r2 = (n) => Math.round(n * 100) / 100;
-  const prodBase = plain + print + production;
   const shipBase = chargesStandardShipping(tenantId) ? shippingBase(shipMode || "Surface", "Prepaid") : 0;
-  const prodGst = r2(prodBase * 0.05);
-  const shipGst = r2(shipBase * 0.18);
-  return {
-    plain, print, production, prodBase, shipBase, prodGst, shipGst,
-    tax: r2(prodGst + shipGst),
-    total: r2(prodBase + shipBase + prodGst + shipGst),
-    walletDebit: r2(prodBase + shipBase + shipGst), // production GST already paid at recharge
-  };
+  const total = Math.round((plain + print + production + shipBase) * 100) / 100;
+  return { plain, print, production, shipBase, total };
 }
 
 function OrderCostBreakdown({ lines, tenantId, ctx, shipMode, note = true }) {
@@ -4449,12 +4439,10 @@ function OrderCostBreakdown({ lines, tenantId, ctx, shipMode, note = true }) {
       {b.print > 0 && row("Print", b.print)}
       {b.production > 0 && row("Production", b.production)}
       {b.shipBase > 0 && row("Shipping", b.shipBase)}
-      {row("Tax (GST)", b.tax)}
-      <div style={{ borderTop: "1px solid var(--pt-border)", marginTop: 4, paddingTop: 2 }}>{row("Total (incl GST)", b.total, true)}</div>
+      <div style={{ borderTop: "1px solid var(--pt-border)", marginTop: 4, paddingTop: 2 }}>{row("Total (ex-GST)", b.total, true)}</div>
       {note && (
         <div style={{ fontSize: 10.5, color: "var(--pt-text-muted)", marginTop: 6, lineHeight: 1.45 }}>
-          Production GST (5%) is collected when you top up your wallet · this order debits <b>{inr(b.walletDebit)}</b> from your balance
-          {b.shipBase > 0 ? " (production ex-GST + shipping incl 18% GST)" : ""}.
+          Charged ex-GST — GST is added only when you top up your wallet.
         </div>
       )}
     </div>
@@ -5138,7 +5126,7 @@ function UploadLabels({ myProducts = [], onCancel, onSaved, goto, kind = "labels
                 ))}
               </div>
               <span style={{ fontSize: 10.5 }}>
-                {shipMode} · ₹{shippingBase(shipMode, "Prepaid")} + 18% GST per order
+                {shipMode} · ₹{shippingBase(shipMode, "Prepaid")} per order (ex-GST)
               </span>
             </div>
           )}

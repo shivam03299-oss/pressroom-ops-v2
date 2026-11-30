@@ -1203,9 +1203,10 @@ export function shippingModeKey(mode) { return String(mode || "surface").toLower
 export function shippingBase(mode, payMode) {
   return SHIPPING_RATES[shippingModeKey(mode)][payMode === "Prepaid" ? "Prepaid" : "COD"];
 }
-// Per-order shipping incl 18% GST, rounded to paise.
+// Per-order shipping — EX-GST base. GST is charged ONLY at wallet recharge,
+// never on an order, so the shipping debit is the flat base rate.
 export function shipmentShipping(mode, payMode) {
-  return Math.round(shippingBase(mode, payMode) * (1 + SHIPPING_GST) * 100) / 100;
+  return shippingBase(mode, payMode);
 }
 // Tenants whose per-piece price already includes shipping (handled in the SQL
 // debit trigger) must NOT also get the standard per-order shipping card.

@@ -8907,15 +8907,10 @@ function AdminClientPrintJobs({ profile }) {
       const payment = sh ? (/cod/i.test(sh.payment_mode) ? "COD" : "Prepaid") : null;
       const codAmt = (sh && sh.cod_amount != null && sh.cod_amount !== "" && !Number.isNaN(Number(sh.cod_amount))) ? Number(sh.cod_amount) : null;
       const orderAmt = (sh && sh.amount != null && sh.amount !== "" && !Number.isNaN(Number(sh.amount))) ? Number(sh.amount) : null;
-      // Shipping + tax breakdown (flat Prepaid rate; production ex-GST, 5% at
-      // recharge; shipping incl 18% GST).
+      // Shipping (flat Prepaid rate, EX-GST — GST only at wallet recharge).
       const shipMode = (b.shipments || []).find(s => s && s.shipping_mode)?.shipping_mode || "Surface";
       const shipBase = chargesStandardShipping(b.tenant_id) ? shippingBase(shipMode, "Prepaid") : 0;
-      const shipGst = Math.round(shipBase * 0.18 * 100) / 100;
-      const prodGst = Math.round((plain + dtf) * 0.05 * 100) / 100;
-      const tax = Math.round((prodGst + shipGst) * 100) / 100;
-      const totalIncl = Math.round((plain + dtf + shipBase + tax) * 100) / 100;
-      out[b.id] = { plain, dtf, total, shipBase, shipGst, prodGst, tax, totalIncl, mockup, firstName, payment, mkPreview, codAmt, orderAmt };
+      out[b.id] = { plain, dtf, total, shipBase, mockup, firstName, payment, mkPreview, codAmt, orderAmt };
     }
     return out;
   }, [batches, rowLines, debitByBatch, mockupByTenant]);
@@ -9681,10 +9676,9 @@ function AdminClientPrintJobs({ profile }) {
                               {s.plain > 0 && brow("Plain (garment)", s.plain)}
                               {s.dtf > 0 && brow("Print", s.dtf)}
                               {s.shipBase > 0 && brow("Shipping", s.shipBase)}
-                              {brow("Tax (GST)", s.tax || 0)}
-                              <div style={{ borderTop: "1px solid var(--border)", marginTop: 4, paddingTop: 2 }}>{brow("Total (incl GST)", s.totalIncl || 0, true)}</div>
+                              <div style={{ borderTop: "1px solid var(--border)", marginTop: 4, paddingTop: 2 }}>{brow("Total (ex-GST)", (s.plain || 0) + (s.dtf || 0) + (s.shipBase || 0), true)}</div>
                               <div style={{ fontSize: 10, color: "var(--text-muted)", marginTop: 5 }}>
-                                Debited from wallet: <b>{inr(s.total || 0)}</b> — production ex-GST + shipping incl 18% GST (5% production GST collected at recharge).
+                                Charged ex-GST · debited from wallet <b>{inr(s.total || 0)}</b>. GST is added only at wallet recharge.
                               </div>
                             </div>
                           );
