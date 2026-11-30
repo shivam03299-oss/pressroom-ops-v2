@@ -927,12 +927,15 @@ function proratedBase(worker, monthKey) {
 // their fixed pay — no hourly weekday overtime AND no Sunday day-wage
 // bonus, regardless of punch times. They still work the standard shift
 // and show in attendance; they just aren't paid extras.
-// ALLOWLIST: overtime (after 7 PM, at the worker's OT rate) + Sunday day-wage
-// apply ONLY to the floor workers who actually do extra hours — Jai (w1), Ravi
-// (w3), Kanha (w7), and daily-wage Abid (w12, added 2026-11-30: OT at his own
-// ₹750÷9≈₹83/hr, and his worked Sundays paid at 1 day's wage). Everyone else
-// (managers, support) earns base only. Add/remove an id here to change who accrues extras.
-const OT_WORKERS = new Set(["w1", "w3", "w7", "w12"]);
+// Weekday OT (after 7 PM, at the worker's OT rate — daily workers at dayRate÷9h,
+// monthly workers at the flat ₹50/hr) applies ONLY to these ids: floor workers
+// Jai (w1), Ravi (w3), Kanha (w7), daily-wage Abid (w12, ₹83/hr), and Master
+// Tailor Jahangir (w10, flat ₹50/hr, added 2026-11-30 — OT only, no Sunday).
+const OT_WORKERS = new Set(["w1", "w3", "w7", "w12", "w10"]);
+// Sunday day-wage bonus (1 extra day's wage for a worked Sunday) applies to a
+// NARROWER set — NOT Jahangir (w10), who gets OT only. Abid (w12, daily) is here
+// because a daily worker must be paid for Sundays he actually comes in.
+const SUNDAY_WAGE_WORKERS = new Set(["w1", "w3", "w7", "w12"]);
 
 // Workers who draw no salary and are excluded from Payroll entirely — e.g.
 // w6 Hardik is an admin/owner, not a paid employee. They still appear in
@@ -5507,9 +5510,10 @@ function Payroll({ data, update, refresh }) {
         const isSunday = new Date(y, mo - 1, d).getDay() === 0;
 
         if (isSunday) {
-          // Sunday day-wage bonus applies only to OT_WORKERS (Jai/Ravi/Kanha);
-          // everyone else's base already covers all days worked.
-          if (!OT_WORKERS.has(w.id)) continue;
+          // Sunday day-wage bonus applies only to SUNDAY_WAGE_WORKERS
+          // (Jai/Ravi/Kanha + daily-wage Abid); everyone else's base already
+          // covers all days worked, so a worked Sunday adds nothing.
+          if (!SUNDAY_WAGE_WORKERS.has(w.id)) continue;
           // Fixed day-wage bonus per Sunday worked — same amount no
           // matter how many hours, paid on top of base salary.
           sundaysWorkedSet.add(r.date);
