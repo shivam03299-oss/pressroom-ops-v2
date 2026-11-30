@@ -927,11 +927,12 @@ function proratedBase(worker, monthKey) {
 // their fixed pay — no hourly weekday overtime AND no Sunday day-wage
 // bonus, regardless of punch times. They still work the standard shift
 // and show in attendance; they just aren't paid extras.
-// ALLOWLIST (set 2026-11-06): overtime + Sunday day-wage apply ONLY to the
-// floor workers who actually do extra hours — Jai (w1), Ravi (w3), Kanha
-// (w7). Everyone else (managers, tailors, support, daily-wage Abid) earns
-// base only. Add/remove an id here to change who accrues extras.
-const OT_WORKERS = new Set(["w1", "w3", "w7"]);
+// ALLOWLIST: overtime (after 7 PM, at the worker's OT rate) + Sunday day-wage
+// apply ONLY to the floor workers who actually do extra hours — Jai (w1), Ravi
+// (w3), Kanha (w7), and daily-wage Abid (w12, added 2026-11-30: OT at his own
+// ₹750÷9≈₹83/hr, and his worked Sundays paid at 1 day's wage). Everyone else
+// (managers, support) earns base only. Add/remove an id here to change who accrues extras.
+const OT_WORKERS = new Set(["w1", "w3", "w7", "w12"]);
 
 // Workers who draw no salary and are excluded from Payroll entirely — e.g.
 // w6 Hardik is an admin/owner, not a paid employee. They still appear in
