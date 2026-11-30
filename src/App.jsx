@@ -105,6 +105,7 @@ const CC_WALLET = {
   gstRate:   18,                   // printing / job-work = 18% GST
   recharges: [
     { date: "2026-11-24", amount: 42372.88, gross: 50000 },  // ₹50,000 incl 18% GST → base credit
+    { date: "2026-11-30", amount: 100000, gross: 100000 },    // ₹1,00,000 advance received 30 Nov (no GST yet; GST on the final tax invoice when CC work reaches ₹1,00,000)
   ],
 };
 
@@ -116,7 +117,7 @@ const CC_WALLET = {
 // user: oversized/regular tee ₹250, acid-wash ₹350, sweatshirt ₹600, polo
 // sweatshirt ₹650. Add an order id here when a CC order is POD (we supply blanks).
 const CC_POD = {
-  orderIds: ["ORD-CU-6235"],
+  orderIds: ["ORD-CU-6235", "ORD-CU-5932"],
   print:    70,            // print rate, ex-GST (₹/pc) — same as the wallet
   gstRate:  5,             // POD = 5% GST (garment + print supplied by us)
   plains:   { tee: 250, acid: 350, sweat: 600, polo: 650 },
