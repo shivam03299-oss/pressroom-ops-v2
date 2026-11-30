@@ -42,6 +42,7 @@ function familyLabel(id) {
 const GARMENT_CHART = {
   cols: ["Shoulder", "Chest", "Body Length"],
   rows: [
+    { size: "XS",  vals: [22.5, 42, 26] },
     { size: "S",   vals: [23,   44, 27] },
     { size: "M",   vals: [23.5, 46, 28] },
     { size: "L",   vals: [24.5, 48, 29] },
