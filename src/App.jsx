@@ -3799,6 +3799,10 @@ function OrderCard({ order, onDone, onDelete, onLog }) {
             <span className={`status-pill ${done || order.status === "completed" ? "done" : "active"}`}>
               {done || order.status === "completed" ? "COMPLETED" : "IN PROGRESS"}
             </span>
+            {CC_POD.orderIds.includes(order.id) && (
+              <span style={{fontSize:10, fontWeight:800, letterSpacing:"0.06em", padding:"2px 7px", borderRadius:999, background:"#f3e8ff", color:"#7c3aed", border:"1px solid #e9d5ff"}}
+                    title="POD — we supply the blank + print; billed garment + ₹70 print per piece (not print-only)">POD</span>
+            )}
           </div>
           <div className="order-meta">Received {order.date} · {order.items.length} products · {totals.total} pcs total</div>
         </div>
