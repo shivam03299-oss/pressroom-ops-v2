@@ -943,6 +943,7 @@ export default function Landing({ focus } = {}) {
             </div>
             <a href="/fulfillment">Fulfilment</a>
             <a href="/bulk-orders">Bulk orders</a>
+            <a href="/pricing">Pricing</a>
             <a href="/process">Process</a>
             <a href="/why">Why us</a>
             <a href="/compare">Compare</a>
@@ -982,6 +983,7 @@ export default function Landing({ focus } = {}) {
           <a href="/embroidery">Embroidery</a>
           <a href="/fulfillment">Fulfilment</a>
           <a href="/bulk-orders">Bulk orders</a>
+          <a href="/pricing">Pricing</a>
           <a href="/process">Process</a>
           <a href="/why">Why us</a>
           <a href="/compare">Compare</a>
@@ -1193,22 +1195,22 @@ export default function Landing({ focus } = {}) {
       </section>
       )}
 
-      {(!isFocused || focus === "pricing") && (
+      {!isFocused && (
       <section id="pricing" className="lp-section lp-section-dark">
         <div className="lp-section-inner" data-reveal>
           <div className="lp-tag">PRICING</div>
           <h2 className="lp-h2">Premium prints. Honest prices. No surprises.</h2>
-          <p className="lp-sub">We obsess over print quality — and keep it the best-priced in the market. Transparent, GST-inclusive, pay only for what you print. No minimums, no setup traps, no hidden costs.</p>
+          <p className="lp-sub">We obsess over print quality — and keep it the best-priced in the market. Transparent, pay only for what you print. No minimums, no setup traps, no hidden costs.</p>
           <div className="lp-pricing-grid">
             <div className="lp-price-card">
               <div className="lp-price-k">DTF prints</div>
-              <div className="lp-price-v">from ₹54</div>
-              <p className="lp-price-sub">Vivid, wash-durable full-colour prints up to 16×20″ — priced <strong>up to 50% below the market</strong>.</p>
+              <div className="lp-price-v">from ₹35</div>
+              <p className="lp-price-sub">Vivid, wash-durable full-colour prints — priced by print size, up to full front/back.</p>
             </div>
             <div className="lp-price-card lp-price-card-hl">
               <div className="lp-price-k">Embroidery</div>
-              <div className="lp-price-v">flat ₹100</div>
-              <p className="lp-price-sub">Per patch, any design — with <strong>zero digitizing or setup fees</strong> (most charge ₹400+ upfront).</p>
+              <div className="lp-price-v">₹250<span style={{ fontSize: 15, fontWeight: 600 }}> / placement</span></div>
+              <p className="lp-price-sub">Dense stitched thread, any design. One-time ₹400 digitising per design.</p>
             </div>
             <div className="lp-price-card">
               <div className="lp-price-k">Minimum order</div>
@@ -1218,9 +1220,73 @@ export default function Landing({ focus } = {}) {
             <div className="lp-price-card">
               <div className="lp-price-k">What you see</div>
               <div className="lp-price-v">is what you pay</div>
-              <p className="lp-price-sub">GST-inclusive pricing shown live in your dashboard before you confirm. Nothing hidden, ever.</p>
+              <p className="lp-price-sub">Every charge shown live in your dashboard before you confirm. Nothing hidden, ever.</p>
             </div>
           </div>
+          <div className="lp-methods-foot">
+            <span>Want the full rate card?</span>
+            <a href="/pricing" className="lp-method-bulk">See standard DTF &amp; embroidery prices →</a>
+          </div>
+        </div>
+      </section>
+      )}
+
+      {focus === "pricing" && (
+      <section id="pricing" className="lp-section lp-section-dark">
+        <div className="lp-section-inner" data-reveal>
+          <div className="lp-tag">STANDARD RATE CARD</div>
+          <h2 className="lp-h2">DTF &amp; embroidery — standard prices.</h2>
+          <p className="lp-sub">Per-placement printing charges, ex-GST. The garment (blank) is billed separately per the <a href="/catalog" style={{ color: "inherit", textDecoration: "underline" }}>catalogue</a>. Every charge is shown live in your dashboard, GST included, before you confirm.</p>
+
+          <div className="lp-pricing-grid" style={{ marginTop: 10 }}>
+            <div className="lp-price-card" style={{ textAlign: "left" }}>
+              <div className="lp-price-k" style={{ marginBottom: 12 }}>DTF printing · per placement</div>
+              {[
+                ["Small / logo", "up to 5 × 5″", "₹35"],
+                ["A4", "up to 8.3 × 11.7″", "₹100"],
+                ["A3", "up to 11.7 × 16.5″", "₹120"],
+                ["Full front / back (A2)", "up to 16.5 × 23.4″", "₹150"],
+              ].map(([name, size, price]) => (
+                <div key={name} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, padding: "9px 0", borderTop: "1px solid var(--lp-border)" }}>
+                  <div><div style={{ fontWeight: 700 }}>{name}</div><div style={{ fontSize: 12, opacity: 0.6 }}>{size}</div></div>
+                  <div style={{ fontWeight: 800, fontSize: 18, whiteSpace: "nowrap" }}>{price}</div>
+                </div>
+              ))}
+              <p className="lp-price-sub" style={{ marginTop: 12 }}>Full-colour, soft hand-feel, wash-durable — on cotton, poly, blends &amp; fleece, any colour. Priced by the print's size, per placement.</p>
+            </div>
+
+            <div className="lp-price-card lp-price-card-hl" style={{ textAlign: "left" }}>
+              <div className="lp-price-k" style={{ marginBottom: 12 }}>Embroidery · per placement</div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, padding: "9px 0", borderTop: "1px solid var(--lp-border)" }}>
+                <div><div style={{ fontWeight: 700 }}>Stitching</div><div style={{ fontSize: 12, opacity: 0.6 }}>per placement, any design</div></div>
+                <div style={{ fontWeight: 800, fontSize: 18, whiteSpace: "nowrap" }}>₹250</div>
+              </div>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, padding: "9px 0", borderTop: "1px solid var(--lp-border)" }}>
+                <div><div style={{ fontWeight: 700 }}>Digitising</div><div style={{ fontSize: 12, opacity: 0.6 }}>one-time, per design</div></div>
+                <div style={{ fontWeight: 800, fontSize: 18, whiteSpace: "nowrap" }}>₹400</div>
+              </div>
+              <p className="lp-price-sub" style={{ marginTop: 12 }}>Dense, raised stitched thread — the premium, funded-brand finish. Digitising is charged <strong>once</strong> per design (on its first order); every reorder is just the ₹250 stitch.</p>
+            </div>
+          </div>
+
+          <div className="lp-pricing-grid" style={{ marginTop: 18 }}>
+            <div className="lp-price-card">
+              <div className="lp-price-k">+ GST</div>
+              <div className="lp-price-v" style={{ fontSize: 22 }}>5%</div>
+              <p className="lp-price-sub">Added on garment + print. Your dashboard shows the GST-inclusive total before you confirm.</p>
+            </div>
+            <div className="lp-price-card">
+              <div className="lp-price-k">Multiple placements</div>
+              <div className="lp-price-v" style={{ fontSize: 22 }}>Priced each</div>
+              <p className="lp-price-sub">Front, back and sleeves are each priced on their own — mix DTF and embroidery on one garment.</p>
+            </div>
+            <div className="lp-price-card">
+              <div className="lp-price-k">Minimum order</div>
+              <div className="lp-price-v" style={{ fontSize: 22 }}>Just 1</div>
+              <p className="lp-price-sub">No MOQ, no setup fee (other than embroidery digitising). Scale to thousands on the same rates.</p>
+            </div>
+          </div>
+
           <div className="lp-methods-foot">
             <span>Running volume?</span>
             <a href="/enquire?service=bulk" className="lp-method-bulk">Get bulk &amp; wholesale pricing →</a>

@@ -59,6 +59,11 @@ export const ROUTE_SEO = {
     title: `Aviva vs Other Print Suppliers — An Honest Comparison | ${BRAND}`,
     description: "How Aviva stacks up against agencies, freelancers and other print shops on quality, pricing, automation and live tracking. An honest side-by-side.",
   },
+  pricing: {
+    path: "/pricing",
+    title: `DTF & Embroidery Pricing — Standard Rate Card | ${BRAND}`,
+    description: "Standard Aviva print prices: DTF from ₹35 per placement (by print size, up to full front/back) and embroidery ₹250 per placement + one-time ₹400 digitising. +5% GST, zero MOQ, bulk rates on volume.",
+  },
   terms: {
     path: "/terms",
     title: `Terms & Conditions | ${BRAND}`,

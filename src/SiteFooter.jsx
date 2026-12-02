@@ -34,6 +34,7 @@ export default function SiteFooter({ theme }) {
             <a href="/embroidery">Embroidery</a>
             <a href="/fulfillment">Fulfilment</a>
             <a href="/bulk-orders">Bulk orders</a>
+            <a href="/pricing">Pricing</a>
           </div>
           <div>
             <div className="site-foot-h">Company</div>
