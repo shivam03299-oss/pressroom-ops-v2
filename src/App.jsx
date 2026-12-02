@@ -8886,6 +8886,13 @@ function AdminClientPrintJobs({ profile }) {
   // failures are non-fatal (rows fall back to a shirt icon).
   const [mockupByTenant, setMockupByTenant] = useState({});
   const [mockPreview, setMockPreview] = useState(null); // { name, blank, designs } lightbox
+  const [designZipBusy, setDesignZipBusy] = useState(null); // busy key while building a per-line designs ZIP
+  const downloadLineDesignsZip = useCallback(async (key, name, designs) => {
+    setDesignZipBusy(key);
+    try { await downloadProductDesignsZip({ name, designs }); }
+    catch (e) { alert("Couldn't build the designs ZIP: " + (e.message || e)); }
+    finally { setDesignZipBusy(null); }
+  }, []);
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -9917,11 +9924,18 @@ function AdminClientPrintJobs({ profile }) {
                                         {velocityTenantIds.has(b.tenant_id) ? (
                                           <VelocityStatus tr={ship?.awb ? trackingByAwb[ship.awb] : null} sh={ship} />
                                         ) : rowDesigns.length ? (
-                                          rowDesigns.map((d, di) => (
-                                            <a key={di} className="btn-ghost sm" href={d.url} target="_blank" rel="noreferrer" title={`Open ${prettyPlacementLabel(d.placement)} design file`}>
-                                              <ExternalLink size={11}/> {prettyPlacementLabel(d.placement)}
-                                            </a>
-                                          ))
+                                          <>
+                                            {rowDesigns.map((d, di) => (
+                                              <a key={di} className="btn-ghost sm" href={d.url} target="_blank" rel="noreferrer" title={`Open ${prettyPlacementLabel(d.placement)} design file`}>
+                                                <ExternalLink size={11}/> {prettyPlacementLabel(d.placement)}
+                                              </a>
+                                            ))}
+                                            <button type="button" className="btn-ghost sm" disabled={designZipBusy === busyKey}
+                                              onClick={() => downloadLineDesignsZip(busyKey, l.product_name, rowDesigns)}
+                                              title={`Download all ${rowDesigns.length} design file${rowDesigns.length === 1 ? "" : "s"} (front, back, sleeves…) as one ZIP`}>
+                                              {designZipBusy === busyKey ? <Loader2 size={11} className="spin"/> : <Download size={11}/>} ZIP ({rowDesigns.length})
+                                            </button>
+                                          </>
                                         ) : (
                                           l.design_link
                                             ? <a className="btn-ghost sm" href={l.design_link} target="_blank" rel="noreferrer"><ExternalLink size={11}/> design</a>
