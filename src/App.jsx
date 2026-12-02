@@ -3671,17 +3671,20 @@ function exportPrintedCSV(order) {
     const s = String(v ?? "");
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
+  // CC order ids per product, capped to the printed count so the id total
+  // equals the pieces printed (each CC order = 1 piece).
   const anyIds = rows.some(r => r.orderIds.length > 0);
+  for (const r of rows) r.shownIds = r.orderIds.slice(0, r.total);
   const header = ["Product", ...usedSizes, "Total", ...(anyIds ? ["CC Orders", "CC Order IDs"] : [])];
   const lines = [header.map(escape).join(",")];
   for (const r of rows) {
     lines.push([escape(r.product), ...usedSizes.map(sz => Number(r.printed[sz]) || 0), r.total,
-                ...(anyIds ? [r.orderIds.length, escape(r.orderIds.join("; "))] : [])].join(","));
+                ...(anyIds ? [r.shownIds.length, escape(r.shownIds.join("; "))] : [])].join(","));
   }
   // Totals row
   const sizeTotals = usedSizes.map(sz => rows.reduce((s, r) => s + (Number(r.printed[sz]) || 0), 0));
   const grand = rows.reduce((s, r) => s + r.total, 0);
-  const idTotal = rows.reduce((s, r) => s + r.orderIds.length, 0);
+  const idTotal = rows.reduce((s, r) => s + r.shownIds.length, 0);
   lines.push(["TOTAL", ...sizeTotals, grand, ...(anyIds ? [idTotal, ""] : [])].map(escape).join(","));
 
   const csv = "﻿" + lines.join("\r\n"); // BOM so Excel reads UTF-8 cleanly
