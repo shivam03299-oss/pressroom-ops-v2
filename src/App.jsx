@@ -3659,7 +3659,8 @@ function exportPrintedCSV(order) {
     const printed = it.printed || {};
     const lineTotal = SIZE_COLS.reduce((s, sz) => s + (Number(printed[sz]) || 0), 0);
     if (lineTotal === 0) continue; // printed-only
-    rows.push({ product: it.product || "(unnamed)", printed, total: lineTotal });
+    rows.push({ product: it.product || "(unnamed)", printed, total: lineTotal,
+                orderIds: Array.isArray(it.order_ids) ? it.order_ids : [] });
   }
   if (rows.length === 0) {
     alert("No printed pieces on this order yet.");
@@ -3670,15 +3671,18 @@ function exportPrintedCSV(order) {
     const s = String(v ?? "");
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const header = ["Product", ...usedSizes, "Total"];
+  const anyIds = rows.some(r => r.orderIds.length > 0);
+  const header = ["Product", ...usedSizes, "Total", ...(anyIds ? ["CC Orders", "CC Order IDs"] : [])];
   const lines = [header.map(escape).join(",")];
   for (const r of rows) {
-    lines.push([escape(r.product), ...usedSizes.map(sz => Number(r.printed[sz]) || 0), r.total].join(","));
+    lines.push([escape(r.product), ...usedSizes.map(sz => Number(r.printed[sz]) || 0), r.total,
+                ...(anyIds ? [r.orderIds.length, escape(r.orderIds.join("; "))] : [])].join(","));
   }
   // Totals row
   const sizeTotals = usedSizes.map(sz => rows.reduce((s, r) => s + (Number(r.printed[sz]) || 0), 0));
   const grand = rows.reduce((s, r) => s + r.total, 0);
-  lines.push(["TOTAL", ...sizeTotals, grand].map(escape).join(","));
+  const idTotal = rows.reduce((s, r) => s + r.orderIds.length, 0);
+  lines.push(["TOTAL", ...sizeTotals, grand, ...(anyIds ? [idTotal, ""] : [])].map(escape).join(","));
 
   const csv = "﻿" + lines.join("\r\n"); // BOM so Excel reads UTF-8 cleanly
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
@@ -4816,6 +4820,36 @@ async function parseVendorStylePivot(arrayBuffer) {
   };
   const num = (cell) => { const n = Number(cell?.v); return Number.isFinite(n) ? n : 0; };
 
+  // Collect the Culture Circle Order IDs per product from the "Orders" tab
+  // (one row per order line: Order ID + Product Name). Keyed by product name so
+  // each Style-pivot product carries the customer order ids that make it up.
+  const idsByProduct = new Map();
+  const ordName = wb.SheetNames.find(n => /^orders$/i.test(n));
+  if (ordName) {
+    const os = wb.Sheets[ordName];
+    const oref = os["!ref"];
+    if (oref) {
+      const orange = XLSX.utils.decode_range(oref);
+      let pCol = null, idCol = null;
+      for (let c = orange.s.c; c <= orange.e.c; c++) {
+        const h = String(os[XLSX.utils.encode_cell({ r: orange.s.r, c })]?.v || "").trim().toLowerCase();
+        if (/^product\s*name/.test(h)) pCol = c;
+        else if (/^order\s*id/.test(h)) idCol = c;
+      }
+      if (pCol != null && idCol != null) {
+        for (let r = orange.s.r + 1; r <= orange.e.r; r++) {
+          const pn = String(os[XLSX.utils.encode_cell({ r, c: pCol })]?.v || "").trim();
+          const id = String(os[XLSX.utils.encode_cell({ r, c: idCol })]?.v || "").trim();
+          if (!pn || !id) continue;
+          const k = pn.toLowerCase();
+          if (!idsByProduct.has(k)) idsByProduct.set(k, []);
+          const arr = idsByProduct.get(k);
+          if (!arr.includes(id)) arr.push(id);
+        }
+      }
+    }
+  }
+
   const SZ = ["xs", "s", "m", "l", "xl", "xxl"];
   const items = []; const missingLinks = []; let withLinks = 0; let totalPcs = 0;
   for (let r = range.s.r + 1; r <= range.e.r; r++) {
@@ -4834,7 +4868,7 @@ async function parseVendorStylePivot(arrayBuffer) {
     const sku = col.sku != null ? String(sheet[XLSX.utils.encode_cell({ r, c: col.sku })]?.v || "").trim() : "";
     const pcs = Object.values(sizes).reduce((a, b) => a + b, 0);
     if (pcs === 0) continue;
-    items.push({ product, sku, design_link: design_link || null, sizes });
+    items.push({ product, sku, design_link: design_link || null, sizes, order_ids: idsByProduct.get(product.toLowerCase()) || [] });
     totalPcs += pcs;
     if (design_link) withLinks++; else missingLinks.push(product);
   }
