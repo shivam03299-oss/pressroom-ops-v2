@@ -1357,6 +1357,7 @@ function AuthenticatedApp({ profile, userEmail }) {
       ? <AdminTickets profile={profile} />
       : <div className="empty panel">Access denied.</div>,
     clients:      <AdminClients />,
+    connectstore: isAdmin ? <AdminConnectStore /> : <div className="empty panel">Access denied.</div>,
     catalog:      <AdminCatalog />,
     clientproducts: <AdminClientProducts profile={profile} isAdmin={isAdmin} />,
     createproduct: <AdminCreateProduct profile={profile} />,
@@ -1413,6 +1414,58 @@ function AuthenticatedApp({ profile, userEmail }) {
 }
 
 // ═══════════════════════════════════════════════════════════════════
+// ADMIN: CONNECT STORE (Shopify OAuth test)
+// Enter a .myshopify.com store → kick off the same OAuth install a client
+// hits from the portal. Hits GET /api/shopify-oauth-install, which
+// auto-provisions a tenant for the shop, mints the state nonce, and 302s
+// to Shopify's "Install Aviva International" approve screen. After approve,
+// the callback saves the token + backfills orders/products.
+// ═══════════════════════════════════════════════════════════════════
+function AdminConnectStore() {
+  const [domain, setDomain] = useState("");
+  const [err, setErr] = useState("");
+  const cleaned = domain.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/+$/, "");
+  const normalized = cleaned && !cleaned.includes(".") ? `${cleaned}.myshopify.com` : cleaned;
+  const valid = /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(normalized);
+  const connect = () => {
+    if (!valid) { setErr("Enter the full .myshopify.com URL, e.g. your-store.myshopify.com"); return; }
+    setErr("");
+    window.location.href = `/api/shopify-oauth-install?shop=${encodeURIComponent(normalized)}`;
+  };
+  return (
+    <div>
+      <PageHeader title="Connect Store" sub="test the Shopify OAuth connect — enter a .myshopify.com store and approve the Aviva app" />
+      <section className="panel" style={{ maxWidth: 560, padding: 22 }}>
+        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 4 }}>Connect a Shopify store</div>
+        <div style={{ color: "var(--text-muted)", fontSize: 12.5, marginBottom: 16 }}>
+          Type the store's <code>.myshopify.com</code> URL. You'll be sent to Shopify to approve the Aviva app — no tokens to paste. After approving, orders &amp; products sync into the dashboard automatically.
+        </div>
+        <label style={{ display: "block", fontSize: 11, fontWeight: 700, letterSpacing: "0.05em", color: "var(--text-muted)", marginBottom: 6 }}>STORE DOMAIN</label>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input
+            value={domain}
+            onChange={e => { setDomain(e.target.value); setErr(""); }}
+            onKeyDown={e => { if (e.key === "Enter") connect(); }}
+            placeholder="your-store.myshopify.com"
+            style={{ flex: 1, minWidth: 240, padding: "9px 11px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--bg-input, var(--bg-panel))", color: "var(--text)", fontSize: 14 }}
+          />
+          <button className="btn-primary" disabled={!valid} onClick={connect}>
+            <ExternalLink size={13}/> Connect
+          </button>
+        </div>
+        {normalized && !valid && (
+          <div style={{ color: "var(--ink-amber)", fontSize: 12, marginTop: 8 }}>Use the full <code>name.myshopify.com</code> URL.</div>
+        )}
+        {err && <div className="geo-alert geo-alert-err" style={{ marginTop: 10 }}><AlertTriangle size={14}/> {err}</div>}
+        <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid var(--border)", color: "var(--text-muted)", fontSize: 12 }}>
+          Opens Shopify's approve screen → you approve → returns here connected. Use a dev/test store you own, or a real store you can approve on. Order/customer data needs the app's Protected Customer Data approval; products &amp; inventory sync regardless.
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
 // LAYOUT: SIDEBAR + TOPBAR
 // ═══════════════════════════════════════════════════════════════════
 function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
@@ -1425,6 +1478,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "prodlog",    label: "Production Log",  icon: Printer,         admin: false },
     { id: "support",    label: "Support Tickets", icon: MessageSquare,   enquiryStaff: true },
     { id: "clients",    label: "Clients",         icon: Users,           admin: true  },
+    { id: "connectstore", label: "Connect Store", icon: ExternalLink,    admin: true  },
     { id: "catalog",    label: "Catalog",         icon: Shirt,           admin: true  },
     { id: "clientproducts", label: "Client Products", icon: Package,     admin: false },
     { id: "createproduct", label: "Create Product",  icon: Plus,         admin: true  },
