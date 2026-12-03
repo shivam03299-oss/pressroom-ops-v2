@@ -95,7 +95,7 @@ function rowToApp(key) {
     if (key === "attendanceLocations") return { id: row.id, label: row.label || "", lat: Number(row.lat), lng: Number(row.lng), radius: Number(row.radius) || 100, active: row.active !== false };
     if (key === "production") return { id: row.id, date: row.date, product: row.product, client: row.client, sizes: row.sizes || {}, total: row.total, workerId: row.worker_id };
     if (key === "dispatches") return { id: row.id, date: row.date, time: row.time?.slice(0,5) || null, orderId: row.order_id, product: row.product, sizes: row.sizes || {}, total: row.total, warehouse: row.warehouse, workerId: row.worker_id, note: row.note };
-    if (key === "orders") return { id: row.id, client: row.client, date: row.date, title: row.title || "", items: row.items || [], status: row.status };
+    if (key === "orders") return { id: row.id, client: row.client, date: row.date, title: row.title || "", items: row.items || [], status: row.status, dtfExportedAt: row.dtf_exported_at || null, dtfExportedBy: row.dtf_exported_by || null };
     if (key === "warehouse") return { id: row.id, client: row.client, product: row.product, sizes: row.sizes || {}, kind: row.kind || "apparel" };
     if (key === "expenses") return { id: row.id, date: row.date, category: row.category, label: row.label, amount: Number(row.amount) || 0, note: row.note };
     if (key === "revenue") return { id: row.id, date: row.date, client: row.client, label: row.label, amount: Number(row.amount) || 0, note: row.note };
@@ -115,6 +115,8 @@ function appToRow(key, row, isPatch = false) {
   if (key === "orders") {
     const base = { id: row.id, client: row.client, date: row.date, items: row.items, status: row.status };
     if (row.title) base.title = row.title;
+    if (row.dtfExportedAt !== undefined) base.dtf_exported_at = row.dtfExportedAt;
+    if (row.dtfExportedBy !== undefined) base.dtf_exported_by = row.dtfExportedBy;
     return compact(base, isPatch);
   }
   if (key === "warehouse") return compact({ id: row.id, client: row.client, product: row.product, sizes: row.sizes, kind: row.kind }, isPatch);

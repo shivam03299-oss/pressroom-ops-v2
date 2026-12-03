@@ -1348,7 +1348,7 @@ function AuthenticatedApp({ profile, userEmail }) {
     printorders:  (
       <div>
         <PageHeader title="Internal Print Orders" sub="in-house DTF production · print progress · quantity-wise logging" />
-        <Orders data={data} update={update} refresh={refresh} isAdmin={isAdmin} range={RANGE_PRESETS.all()} embedded hideHeader />
+        <Orders data={data} update={update} refresh={refresh} isAdmin={isAdmin} range={RANGE_PRESETS.all()} embedded hideHeader profile={profile} />
       </div>
     ),
     clientorders: <AdminClientOrders />,
@@ -3363,7 +3363,7 @@ function ProdLogModal({ onClose, onSubmit }) {
 // ═══════════════════════════════════════════════════════════════════
 // PAGE 4 · ORDERS
 // ═══════════════════════════════════════════════════════════════════
-function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader }) {
+function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, profile }) {
   const [showNew, setShowNew] = useState(false);
   const [showBackdated, setShowBackdated] = useState(false);
   const [filterClient, setFilterClient] = useState("all");
@@ -3485,6 +3485,22 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader })
     catch (e) { alert("Failed: " + e.message); }
   };
 
+  // Download the DTF sheet AND stamp who/when exported it, so the button turns
+  // green for everyone — a shared "this order's DTF sheet has been pulled &
+  // processed" signal. First exporter is kept (re-clicks just re-download).
+  const handleDtf = async (order) => {
+    try { await exportDtfSheet(order); }
+    catch (e) { alert("Couldn't build the DTF sheet: " + (e.message || e)); return; }
+    if (order.dtfExportedAt) return; // already stamped — keep the original exporter
+    try {
+      await updateRow("orders", order.id, {
+        dtfExportedAt: new Date().toISOString(),
+        dtfExportedBy: profile?.name || "someone",
+      });
+      refresh();
+    } catch (e) { console.error("dtf stamp failed", e); }
+  };
+
   // Per-order production logging: record printed pieces for THIS order
   // (order-wise, quantity-wise) straight from its card. Persists the updated
   // items[].printed so the PRINTED x/y bar + page totals move immediately.
@@ -3603,7 +3619,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader })
       </div>
 
       <div className="order-list">
-        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)}/>)}
+        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)}/>)}
         {orders.length === 0 && <div className="empty panel">No orders. Add one to get started.</div>}
       </div>
 
@@ -3819,7 +3835,7 @@ async function resolveCcImages(names) {
   return fresh;
 }
 
-function OrderCard({ order, onDone, onDelete, onLog }) {
+function OrderCard({ order, onDone, onDelete, onLog, onDtf }) {
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [mockups, setMockups] = useState({});
@@ -3878,7 +3894,13 @@ function OrderCard({ order, onDone, onDelete, onLog }) {
             </div>
           </div>
           <div className="order-actions" onClick={e => e.stopPropagation()}>
-            <button className="btn-ghost sm" onClick={() => exportDtfSheet(order)} title="Download DTF sheet — product name, design link, total orders">DTF SHEET</button>
+            <button className="btn-ghost sm" onClick={onDtf || (() => exportDtfSheet(order))}
+              style={order.dtfExportedAt ? { background: "#dcfce7", color: "#15803d", borderColor: "#86efac" } : undefined}
+              title={order.dtfExportedAt
+                ? `DTF sheet already exported${order.dtfExportedBy ? " by " + order.dtfExportedBy : ""} · ${new Date(order.dtfExportedAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })} — click to re-download`
+                : "Download DTF sheet — product name, design link, total orders"}>
+              {order.dtfExportedAt && <Check size={11}/>} DTF SHEET
+            </button>
             <button className="btn-ghost sm" onClick={() => exportPrintedCSV(order)} title="Download printed pieces (rows = product, columns = size)">EXPORT</button>
             {onLog && !done && order.status !== "completed" && <button className="btn-ghost sm" onClick={() => setShowLog(true)} title="Record how many pieces you printed for this order — by product & size">LOG PRODUCTION</button>}
             {!done && order.status !== "completed" && <button className="btn-ghost sm" onClick={onDone}>MARK DONE</button>}
