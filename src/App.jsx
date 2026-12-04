@@ -101,7 +101,7 @@ const BUSINESS = {
 const CC_WALLET = {
   client:    "Culture Circle",
   since:     "2026-11-19",        // only orders from this date are billed
-  ratePerPc: 70,                   // printing rate, ex-GST (₹/pc)
+  ratePerPc: 80,                   // printing rate, ex-GST (₹/pc) — raised 70→80 on 2026-12-04
   gstRate:   18,                   // printing / job-work = 18% GST
   recharges: [
     { date: "2026-11-24", amount: 42372.88, gross: 50000 },  // ₹50,000 incl 18% GST → base credit
@@ -118,7 +118,7 @@ const CC_WALLET = {
 // sweatshirt ₹650. Add an order id here when a CC order is POD (we supply blanks).
 const CC_POD = {
   orderIds: ["ORD-CU-6235", "ORD-CU-5932", "ORD-CU-9842"],
-  print:    70,            // print rate, ex-GST (₹/pc) — same as the wallet
+  print:    80,            // print rate, ex-GST (₹/pc) — same as the wallet (raised 70→80 on 2026-12-04)
   gstRate:  5,             // POD = 5% GST (garment + print supplied by us)
   plains:   { tee: 250, acid: 350, sweat: 600, polo: 650 },
   cat(name) {
@@ -3878,7 +3878,7 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf }) {
             </span>
             {CC_POD.orderIds.includes(order.id) && (
               <span style={{fontSize:10, fontWeight:800, letterSpacing:"0.06em", padding:"2px 7px", borderRadius:999, background:"#f3e8ff", color:"#7c3aed", border:"1px solid #e9d5ff"}}
-                    title="POD — we supply the blank + print; billed garment + ₹70 print per piece (not print-only)">POD</span>
+                    title="POD — we supply the blank + print; billed garment + ₹80 print per piece (not print-only)">POD</span>
             )}
           </div>
           <div className="order-meta">Received {order.date} · {order.items.length} products · {totals.total} pcs total</div>
