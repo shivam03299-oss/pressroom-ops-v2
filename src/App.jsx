@@ -117,15 +117,16 @@ const CC_WALLET = {
 // user: oversized/regular tee ₹250, acid-wash ₹350, sweatshirt ₹600, polo
 // sweatshirt ₹650. Add an order id here when a CC order is POD (we supply blanks).
 const CC_POD = {
-  orderIds: ["ORD-CU-6235", "ORD-CU-5932", "ORD-CU-9842"],
+  orderIds: ["ORD-CU-6235", "ORD-CU-5932", "ORD-CU-9842", "ORD-CU-9501"],
   print:    80,            // print rate, ex-GST (₹/pc) — same as the wallet (raised 70→80 on 2026-12-04)
   gstRate:  5,             // POD = 5% GST (garment + print supplied by us)
-  plains:   { tee: 250, acid: 350, sweat: 600, polo: 650 },
+  plains:   { tee: 250, acid: 350, sweat: 600, polo: 650, hoodie: 750 },
   cat(name) {
     const l = String(name || "").toLowerCase();
     if (l.includes("acid")) return "acid";
     if (l.includes("polo") && l.includes("sweat")) return "polo";
     if (l.includes("sweatshirt") || l.includes("crew")) return "sweat";
+    if (l.includes("hood")) return "hoodie";
     return "tee";
   },
   piecePrice(name) { return this.plains[this.cat(name)] + this.print; }, // garment + print, ex-GST
