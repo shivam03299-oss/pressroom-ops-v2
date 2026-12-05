@@ -3416,7 +3416,9 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
   const ccWallet = useMemo(() => {
     const perPc = CC_WALLET.ratePerPc; // ₹70 ex-GST (print-only job-work)
     const ccOrders = (data.orders || []).filter(o => o.client === CC_WALLET.client && o.date >= CC_WALLET.since);
-    const podSet = new Set(CC_POD.orderIds);
+    // POD membership: the live DB flag orders.is_pod (admin-toggled) unioned with
+    // the legacy hardcoded CC_POD.orderIds (kept as a safety fallback).
+    const podSet = new Set([...CC_POD.orderIds, ...ccOrders.filter(o => o && o.isPod).map(o => o.id)]);
     const printedOf = (o) => (o.items || []).reduce(
       (ss, it) => ss + Object.values(it.printed || {}).reduce((a, b) => a + (Number(b) || 0), 0), 0);
 
@@ -3486,6 +3488,17 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
   const markDone = async (oid) => {
     try { await updateRow("orders", oid, { status: "completed" }); refresh(); }
     catch (e) { alert("Failed: " + e.message); }
+  };
+
+  // Admin: flip an order between POD (garment + ₹80 print per piece, per
+  // category) and print-only (₹80/pc). Persisted as orders.is_pod so pricing
+  // updates live in the CC print wallet AND the hourly POD sheet routine
+  // (which reads POD membership from orders.is_pod) — no code edit per order.
+  const togglePod = async (order) => {
+    const next = !order.isPod;
+    if (next && !confirm(`Mark "${order.id}" as a POD order?\n\nIt'll be billed garment + ₹80 print per piece (by category: tee ₹250, acid ₹350, sweatshirt ₹600, polo ₹650, hoodie ₹750) instead of print-only ₹80/pc.`)) return;
+    try { await updateRow("orders", order.id, { isPod: next }); refresh(); }
+    catch (e) { alert("Couldn't change POD status: " + (e.message || e)); }
   };
 
   // Download the DTF sheet AND stamp who/when exported it, so the button turns
@@ -3622,7 +3635,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
       </div>
 
       <div className="order-list">
-        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)}/>)}
+        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)}/>)}
         {orders.length === 0 && <div className="empty panel">No orders. Add one to get started.</div>}
       </div>
 
@@ -3838,7 +3851,7 @@ async function resolveCcImages(names) {
   return fresh;
 }
 
-function OrderCard({ order, onDone, onDelete, onLog, onDtf }) {
+function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod }) {
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [mockups, setMockups] = useState({});
@@ -3879,7 +3892,7 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf }) {
             <span className={`status-pill ${done || order.status === "completed" ? "done" : "active"}`}>
               {done || order.status === "completed" ? "COMPLETED" : "IN PROGRESS"}
             </span>
-            {CC_POD.orderIds.includes(order.id) && (
+            {(order.isPod || CC_POD.orderIds.includes(order.id)) && (
               <span style={{fontSize:10, fontWeight:800, letterSpacing:"0.06em", padding:"2px 7px", borderRadius:999, background:"#f3e8ff", color:"#7c3aed", border:"1px solid #e9d5ff"}}
                     title="POD — we supply the blank + print; billed garment + ₹80 print per piece (not print-only)">POD</span>
             )}
@@ -3904,6 +3917,15 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf }) {
                 : "Download DTF sheet — product name, design link, total orders"}>
               {order.dtfExportedAt && <Check size={11}/>} DTF SHEET
             </button>
+            {isAdmin && onTogglePod && (
+              <button className="btn-ghost sm" onClick={onTogglePod}
+                style={order.isPod ? { background: "#f3e8ff", color: "#7c3aed", borderColor: "#e9d5ff", fontWeight: 700 } : undefined}
+                title={order.isPod
+                  ? "This order is billed POD (garment + ₹80 print per piece). Click to switch it back to print-only."
+                  : "Mark as POD — we supply the blank + print, so it's billed garment + ₹80 print per piece (instead of print-only ₹80/pc). Pricing updates everywhere."}>
+                {order.isPod ? "✓ POD · REMOVE" : "MAKE IT A POD ORDER"}
+              </button>
+            )}
             <button className="btn-ghost sm" onClick={() => exportPrintedCSV(order)} title="Download printed pieces (rows = product, columns = size)">EXPORT</button>
             {onLog && !done && order.status !== "completed" && <button className="btn-ghost sm" onClick={() => setShowLog(true)} title="Record how many pieces you printed for this order — by product & size">LOG PRODUCTION</button>}
             {!done && order.status !== "completed" && <button className="btn-ghost sm" onClick={onDone}>MARK DONE</button>}
