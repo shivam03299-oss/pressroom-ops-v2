@@ -344,6 +344,7 @@ function renderInvoiceHTML(inv) {
     : `<tr><td>${esc(sac)}</td><td class="right">${money(sub)}</td><td class="right">${igstPct}%&nbsp;&nbsp;${money(igst)}</td><td class="right">${money(totalTax)}</td></tr>`;
 
   const billingPeriodRow = meta.billingPeriod ? `<div class="hd-meta-row"><span>Billing Period</span><b>${esc(meta.billingPeriod)}</b></div>` : "";
+  const deliveryRow = meta.deliveryDate ? `<div class="hd-meta-row"><span>Expected Delivery</span><b>${esc(fmtDate(meta.deliveryDate))}</b></div>` : "";
   const basisNote = meta.basisNote ? `<div class="ft-note"><b>Basis of billing —</b> ${esc(meta.basisNote)}</div>` : "";
   const taxNote = groups
     ? `<b>Tax —</b> Inter-state supply; IGST @ ${groups.map(g => `${g.rate}%`).join(" & ")} — 18% on DTF printing (job-work), 5% on print-on-demand (garment + print).`
@@ -450,6 +451,7 @@ function renderInvoiceHTML(inv) {
         <div class="hd-meta-row"><span>Invoice Date</span><b>${esc(fmtDate(inv.issueDate))}</b></div>
         ${billingPeriodRow}
         ${inv.dueDate ? `<div class="hd-meta-row"><span>Due Date</span><b>${esc(fmtDate(inv.dueDate))}</b></div>` : ""}
+        ${deliveryRow}
         <div class="hd-meta-row"><span>Place of Supply</span><b>${esc(posLabel)}</b></div>
         <div class="hd-meta-row"><span>Reverse Charge</span><b>No</b></div>
       </div>
