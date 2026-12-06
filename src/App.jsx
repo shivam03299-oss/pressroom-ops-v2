@@ -15900,7 +15900,7 @@ function AdminClientProducts({ profile, isAdmin }) {
                   const msg = zipMsg && zipMsg.id === p.id ? zipMsg : null;
                   return (
                     <div className="cp-card" key={p.id}>
-                      <CpMockup blank={blank}/>
+                      <CpMockup blank={blank} mockups={Array.isArray(p.mockup_images) ? p.mockup_images.filter(Boolean) : []}/>
                       <div className="cp-body">
                         <div className="cp-top">
                           <div className="cp-name">{p.name || "Untitled product"}</div>
@@ -15973,14 +15973,15 @@ function AdminClientProducts({ profile, isAdmin }) {
   );
 }
 
-// Garment preview for a client product — the blank photo (front, with a
-// back toggle when the blank has a back shot). Client designs are shown as
-// real files beside it (artwork often has its own background, so we don't
-// composite it onto the garment here).
-function CpMockup({ blank }) {
+// Garment preview for a client product — prefers the product's real mockup
+// photos (mockup_images: [front, back]) when present, else falls back to the
+// blank garment photo. Client designs are shown as real files beside it
+// (artwork often has its own background, so we don't composite it here).
+function CpMockup({ blank, mockups }) {
   const [side, setSide] = useState("front");
-  const front = blank?.hero_image || null;
-  const back = (blank && Array.isArray(blank.images) && blank.images[0]) || null;
+  const mk = Array.isArray(mockups) ? mockups.filter(Boolean) : [];
+  const front = mk[0] || blank?.hero_image || null;
+  const back = mk[1] || (blank && Array.isArray(blank.images) && blank.images[0]) || null;
   const img = side === "front" ? front : (back || front);
   return (
     <div className="cp-mockup">
