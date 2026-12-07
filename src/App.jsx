@@ -3501,6 +3501,14 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
     catch (e) { alert("Couldn't change POD status: " + (e.message || e)); }
   };
 
+  // Mark / unmark an order as physically sent to Culture Circle's warehouse.
+  // Pastel-flagged on the card so the floor can see it at a glance.
+  const toggleSentCc = async (order) => {
+    const next = !order.sentToCc;
+    try { await updateRow("orders", order.id, { sentToCc: next }); refresh(); }
+    catch (e) { alert("Couldn't change the status: " + (e.message || e)); }
+  };
+
   // Download the DTF sheet AND stamp who/when exported it, so the button turns
   // green for everyone — a shared "this order's DTF sheet has been pulled &
   // processed" signal. First exporter is kept (re-clicks just re-download).
@@ -3635,7 +3643,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
       </div>
 
       <div className="order-list">
-        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)}/>)}
+        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)} onToggleSentCc={() => toggleSentCc(o)}/>)}
         {orders.length === 0 && <div className="empty panel">No orders. Add one to get started.</div>}
       </div>
 
@@ -3851,7 +3859,7 @@ async function resolveCcImages(names) {
   return fresh;
 }
 
-function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod }) {
+function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod, onToggleSentCc }) {
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [mockups, setMockups] = useState({});
@@ -3880,7 +3888,7 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
   const done = printPct === 100;
 
   return (
-    <section className="panel order-card">
+    <section className="panel order-card" style={order.sentToCc ? { background: "#f0f9ff", borderColor: "#7dd3fc" } : undefined}>
       <div className="order-head" onClick={() => setExpanded(e => !e)} style={{cursor: "pointer"}}
            role="button" aria-expanded={expanded} tabIndex={0}
            onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpanded(v => !v); } }}>
@@ -3895,6 +3903,10 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
             {(order.isPod || CC_POD.orderIds.includes(order.id)) && (
               <span style={{fontSize:10, fontWeight:800, letterSpacing:"0.06em", padding:"2px 7px", borderRadius:999, background:"#f3e8ff", color:"#7c3aed", border:"1px solid #e9d5ff"}}
                     title="POD — we supply the blank + print; billed garment + ₹80 print per piece (not print-only)">POD</span>
+            )}
+            {order.sentToCc && (
+              <span style={{fontSize:10, fontWeight:800, letterSpacing:"0.06em", padding:"2px 7px", borderRadius:999, background:"#e0f2fe", color:"#0369a1", border:"1px solid #7dd3fc"}}
+                    title={`Sent to Culture Circle's warehouse${order.sentToCcAt ? " · " + new Date(order.sentToCcAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : ""}`}>SENT TO CC WAREHOUSE</span>
             )}
           </div>
           <div className="order-meta">Received {order.date} · {order.items.length} products · {totals.total} pcs total</div>
@@ -3924,6 +3936,15 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
                   ? "This order is billed POD (garment + ₹80 print per piece). Click to switch it back to print-only."
                   : "Mark as POD — we supply the blank + print, so it's billed garment + ₹80 print per piece (instead of print-only ₹80/pc). Pricing updates everywhere."}>
                 {order.isPod ? "✓ POD · REMOVE" : "MAKE IT A POD ORDER"}
+              </button>
+            )}
+            {isAdmin && onToggleSentCc && (
+              <button className="btn-ghost sm" onClick={onToggleSentCc}
+                style={order.sentToCc ? { background: "#e0f2fe", color: "#0369a1", borderColor: "#7dd3fc", fontWeight: 700 } : undefined}
+                title={order.sentToCc
+                  ? "Marked as sent to Culture Circle's warehouse. Click to undo."
+                  : "Mark this order as sent to Culture Circle's warehouse."}>
+                {order.sentToCc ? "✓ SENT TO CC · UNDO" : "SENT TO CC WAREHOUSE"}
               </button>
             )}
             <button className="btn-ghost sm" onClick={() => exportPrintedCSV(order)} title="Download printed pieces (rows = product, columns = size)">EXPORT</button>

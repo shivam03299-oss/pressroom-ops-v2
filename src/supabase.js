@@ -95,7 +95,7 @@ function rowToApp(key) {
     if (key === "attendanceLocations") return { id: row.id, label: row.label || "", lat: Number(row.lat), lng: Number(row.lng), radius: Number(row.radius) || 100, active: row.active !== false };
     if (key === "production") return { id: row.id, date: row.date, product: row.product, client: row.client, sizes: row.sizes || {}, total: row.total, workerId: row.worker_id };
     if (key === "dispatches") return { id: row.id, date: row.date, time: row.time?.slice(0,5) || null, orderId: row.order_id, product: row.product, sizes: row.sizes || {}, total: row.total, warehouse: row.warehouse, workerId: row.worker_id, note: row.note };
-    if (key === "orders") return { id: row.id, client: row.client, date: row.date, title: row.title || "", items: row.items || [], status: row.status, isPod: !!row.is_pod, dtfExportedAt: row.dtf_exported_at || null, dtfExportedBy: row.dtf_exported_by || null };
+    if (key === "orders") return { id: row.id, client: row.client, date: row.date, title: row.title || "", items: row.items || [], status: row.status, isPod: !!row.is_pod, dtfExportedAt: row.dtf_exported_at || null, dtfExportedBy: row.dtf_exported_by || null, sentToCc: !!row.sent_to_cc_at, sentToCcAt: row.sent_to_cc_at || null };
     if (key === "warehouse") return { id: row.id, client: row.client, product: row.product, sizes: row.sizes || {}, kind: row.kind || "apparel" };
     if (key === "expenses") return { id: row.id, date: row.date, category: row.category, label: row.label, amount: Number(row.amount) || 0, note: row.note };
     if (key === "revenue") return { id: row.id, date: row.date, client: row.client, label: row.label, amount: Number(row.amount) || 0, note: row.note };
@@ -118,6 +118,7 @@ function appToRow(key, row, isPatch = false) {
     if (row.dtfExportedAt !== undefined) base.dtf_exported_at = row.dtfExportedAt;
     if (row.dtfExportedBy !== undefined) base.dtf_exported_by = row.dtfExportedBy;
     if (row.isPod !== undefined) base.is_pod = row.isPod;
+    if (row.sentToCc !== undefined) base.sent_to_cc_at = row.sentToCc ? new Date().toISOString() : null;
     return compact(base, isPatch);
   }
   if (key === "warehouse") return compact({ id: row.id, client: row.client, product: row.product, sizes: row.sizes, kind: row.kind }, isPatch);
