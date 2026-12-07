@@ -933,9 +933,12 @@ function proratedBase(worker, monthKey) {
 // and show in attendance; they just aren't paid extras.
 // Weekday OT (after 7 PM, at the worker's OT rate — daily workers at dayRate÷9h,
 // monthly workers at the flat ₹50/hr) applies ONLY to these ids: floor workers
-// Jai (w1), Ravi (w3), Kanha (w7), daily-wage Abid (w12, ₹83/hr), and Master
-// Tailor Jahangir (w10, flat ₹50/hr, added 2026-11-30 — OT only, no Sunday).
-const OT_WORKERS = new Set(["w1", "w3", "w7", "w12", "w10"]);
+// Jai (w1), Ravi (w3), Kanha (w7), daily-wage Abid (w12, ₹83/hr), Master
+// Tailor Jahangir (w10, flat ₹50/hr), and the Badli hires added 2026-12-07 at
+// flat ₹50/hr — Monish (w13), Nisar (w14), Monu (w15), Sumit (w16), Zaid (w17).
+// Explicitly EXCLUDED (flat salary, no OT): Ridhima (w1796209217289),
+// Anshika (w11), Nitin (w9).
+const OT_WORKERS = new Set(["w1", "w3", "w7", "w12", "w10", "w13", "w14", "w15", "w16", "w17"]);
 // Sunday day-wage bonus (1 extra day's wage for a worked Sunday) applies to a
 // NARROWER set — NOT Jahangir (w10), who gets OT only. Abid (w12, daily) is here
 // because a daily worker must be paid for Sundays he actually comes in.
