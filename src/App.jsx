@@ -3509,6 +3509,13 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
     catch (e) { alert("Couldn't change the status: " + (e.message || e)); }
   };
 
+  // Mark / unmark an order as dispatched from Badli on client-provided labels.
+  const toggleDispatchedBadli = async (order) => {
+    const next = !order.dispatchedFromBadli;
+    try { await updateRow("orders", order.id, { dispatchedFromBadli: next }); refresh(); }
+    catch (e) { alert("Couldn't change the status: " + (e.message || e)); }
+  };
+
   // Download the DTF sheet AND stamp who/when exported it, so the button turns
   // green for everyone — a shared "this order's DTF sheet has been pulled &
   // processed" signal. First exporter is kept (re-clicks just re-download).
@@ -3643,7 +3650,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
       </div>
 
       <div className="order-list">
-        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)} onToggleSentCc={() => toggleSentCc(o)}/>)}
+        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)} onToggleSentCc={() => toggleSentCc(o)} onToggleDispatchedBadli={() => toggleDispatchedBadli(o)}/>)}
         {orders.length === 0 && <div className="empty panel">No orders. Add one to get started.</div>}
       </div>
 
@@ -3859,7 +3866,7 @@ async function resolveCcImages(names) {
   return fresh;
 }
 
-function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod, onToggleSentCc }) {
+function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod, onToggleSentCc, onToggleDispatchedBadli }) {
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [mockups, setMockups] = useState({});
@@ -3888,7 +3895,7 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
   const done = printPct === 100;
 
   return (
-    <section className="panel order-card" style={order.sentToCc ? { background: "#f0f9ff", borderColor: "#7dd3fc" } : undefined}>
+    <section className="panel order-card" style={order.dispatchedFromBadli ? { background: "#fffbeb", borderColor: "#fcd34d" } : order.sentToCc ? { background: "#f0f9ff", borderColor: "#7dd3fc" } : undefined}>
       <div className="order-head" onClick={() => setExpanded(e => !e)} style={{cursor: "pointer"}}
            role="button" aria-expanded={expanded} tabIndex={0}
            onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setExpanded(v => !v); } }}>
@@ -3907,6 +3914,10 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
             {order.sentToCc && (
               <span style={{fontSize:10, fontWeight:800, letterSpacing:"0.06em", padding:"2px 7px", borderRadius:999, background:"#e0f2fe", color:"#0369a1", border:"1px solid #7dd3fc"}}
                     title={`Sent to Culture Circle's warehouse${order.sentToCcAt ? " · " + new Date(order.sentToCcAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : ""}`}>SENT TO CC WAREHOUSE</span>
+            )}
+            {order.dispatchedFromBadli && (
+              <span style={{fontSize:10, fontWeight:800, letterSpacing:"0.06em", padding:"2px 7px", borderRadius:999, background:"#fef3c7", color:"#b45309", border:"1px solid #fcd34d"}}
+                    title={`Dispatched from Badli — labels provided by client${order.dispatchedFromBadliAt ? " · " + new Date(order.dispatchedFromBadliAt).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : ""}`}>DISPATCHED FROM BADLI</span>
             )}
           </div>
           <div className="order-meta">Received {order.date} · {order.items.length} products · {totals.total} pcs total</div>
@@ -3945,6 +3956,15 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
                   ? "Marked as sent to Culture Circle's warehouse. Click to undo."
                   : "Mark this order as sent to Culture Circle's warehouse."}>
                 {order.sentToCc ? "✓ SENT TO CC · UNDO" : "SENT TO CC WAREHOUSE"}
+              </button>
+            )}
+            {isAdmin && onToggleDispatchedBadli && (
+              <button className="btn-ghost sm" onClick={onToggleDispatchedBadli}
+                style={order.dispatchedFromBadli ? { background: "#fef3c7", color: "#b45309", borderColor: "#fcd34d", fontWeight: 700 } : undefined}
+                title={order.dispatchedFromBadli
+                  ? "Marked as dispatched from Badli (client-provided labels). Click to undo."
+                  : "Mark this order as dispatched from Badli using client-provided labels."}>
+                {order.dispatchedFromBadli ? "✓ DISPATCHED (BADLI) · UNDO" : "DISPATCHED FROM BADLI"}
               </button>
             )}
             <button className="btn-ghost sm" onClick={() => exportPrintedCSV(order)} title="Download printed pieces (rows = product, columns = size)">EXPORT</button>
