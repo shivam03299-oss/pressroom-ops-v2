@@ -50,6 +50,12 @@ const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
+// Yesterday's local date — so a night shift that started before midnight can
+// still be punched out after midnight (the open record carries yesterday's date).
+const yesterday = () => {
+  const d = new Date(); d.setDate(d.getDate() - 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 
 // Re-run `fn` every minute. Used as a polling safety net on top of realtime
 // — if a subscription drops or a change comes from outside Postgres replication
@@ -1549,7 +1555,11 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
 }
 
 function TopBar({ data, theme, setTheme, profile }) {
-  const presentToday = data.attendance.filter(a => a.date === today() && !a.punchOut && a.status !== "leave").length;
+  const presentToday = new Set(
+    data.attendance
+      .filter(a => !a.punchOut && a.status !== "leave" && (a.date === today() || a.date === yesterday()))
+      .map(a => a.workerId)
+  ).size; // counts night-shift workers still clocked in past midnight
   const toggleTheme = () => setTheme && setTheme(theme === "light" ? "dark" : "light");
   const { hidden, scrolled } = useSmartHeader();
   return (
@@ -1790,7 +1800,11 @@ function Dashboard({ data, goto, isAdmin, range, update, refresh }) {
   const metrics = useMemo(() => {
     // "On Floor" is a live snapshot regardless of the filter — used by both admin
     // and worker views.
-    const present = data.attendance.filter(a => a.date === t && !a.punchOut && a.status !== "leave").length;
+    const present = new Set(
+      data.attendance
+        .filter(a => !a.punchOut && a.status !== "leave" && (a.date === t || a.date === yesterday()))
+        .map(a => a.workerId)
+    ).size; // includes night-shift workers still clocked in after midnight
     return { present };
   }, [data, t]);
 
@@ -2204,7 +2218,21 @@ function Attendance({ data, update, refresh, profile, isAdmin, range }) {
   const geoActive = settings.geofenceEnabled && locations.length > 0;
 
   const todayRecords = data.attendance.filter(a => a.date === t);
-  const recordFor = (wid) => todayRecords.find(r => r.workerId === wid);
+  const yStr = yesterday();
+  // Resolve the record a worker is currently acting on. A still-OPEN shift from
+  // yesterday (night shift that crossed midnight) takes precedence so the worker
+  // can still punch OUT after 12 AM — we never auto-close or hide it. Otherwise
+  // fall back to today's record (fresh punch-in, or a completed shift).
+  const recordFor = (wid) => {
+    // A record for today (open, closed, or leave) is always the current one.
+    const todayRec = todayRecords.find(r => r.workerId === wid);
+    if (todayRec) return todayRec;
+    // No record today → if a shift from yesterday is still open (night shift
+    // that crossed midnight), surface it so the worker can still punch OUT.
+    return data.attendance.find(
+      r => r.workerId === wid && r.date === yStr && r.punchIn && !r.punchOut && r.status !== "leave"
+    ) || null;
+  };
 
   const attemptPunch = async (workerId, action, recId = null) => {
     setPending({ workerId, action, recId, status: "locating" });
