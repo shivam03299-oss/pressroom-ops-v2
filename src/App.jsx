@@ -6697,6 +6697,7 @@ function InvoicesSection({ data, refresh }) {
   const [toDate, setToDate] = useState("");
   const [preset, setPreset] = useState("all");
   const [genMsg, setGenMsg] = useState("");
+  const [clientFilter, setClientFilter] = useState("all");  // brand-wise segregation
 
   // Brand/client ORDER charges (label batches billed to the prepaid wallet)
   // are surfaced datewise alongside the manual GST invoices. Derived +
@@ -6711,10 +6712,22 @@ function InvoicesSection({ data, refresh }) {
 
   const invoices = useMemo(() => [...manualInvoices, ...orderInvoices], [manualInvoices, orderInvoices]);
 
+  // Brand-wise segregation: the client dropdown scopes the KPIs, the list and
+  // the date-range export to a single brand (or all brands).
+  const clientNames = useMemo(
+    () => [...new Set(invoices.map(i => (i.client || "").trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b)),
+    [invoices]
+  );
+  const scoped = useMemo(
+    () => clientFilter === "all" ? invoices : invoices.filter(i => (i.client || "").trim() === clientFilter),
+    [invoices, clientFilter]
+  );
+
   // Proformas (PFI) are quotes, not tax invoices — excluded from every money
   // total / GST figure. They still appear in the list (with a PFI badge).
   const isProforma = (i) => (i?.meta && i.meta.docType) === "proforma" || /\/PFI\//.test(i?.invoiceNumber || "");
-  const taxInvoices = invoices.filter(i => !isProforma(i));
+  const taxInvoices = scoped.filter(i => !isProforma(i));
   const totalSub = taxInvoices.reduce((s, i) => s + i.subtotal, 0);
   const totalTax = taxInvoices.reduce((s, i) => s + i.tax, 0);
   const totalTotal = taxInvoices.reduce((s, i) => s + i.total, 0);
@@ -6739,7 +6752,7 @@ function InvoicesSection({ data, refresh }) {
     setPreset("custom");
     if (which === "from") setFromDate(val); else setToDate(val);
   };
-  const rangeInvoices = invoices
+  const rangeInvoices = scoped
     .filter(inv => !isProforma(inv))
     .filter(inv => {
       const d = inv.issueDate || "";
@@ -6755,7 +6768,8 @@ function InvoicesSection({ data, refresh }) {
     if (!rangeInvoices.length) { alert("No invoices in that date range."); return; }
     setGenerating(true); setGenMsg("1");
     try {
-      const label = (fromDate || toDate) ? `${fromDate || "start"}_to_${toDate || "today"}` : "all";
+      const brandTag = clientFilter === "all" ? "" : `${clientFilter.replace(/[^a-z0-9]+/gi, "-")}_`;
+      const label = brandTag + ((fromDate || toDate) ? `${fromDate || "start"}_to_${toDate || "today"}` : "all");
       await generateInvoicesRangePDF(rangeInvoices, label, (n, t) => setGenMsg(`${n}/${t}`));
     } catch (e) { alert("PDF failed: " + (e?.message || e)); }
     finally { setGenerating(false); setGenMsg(""); }
@@ -6827,6 +6841,24 @@ function InvoicesSection({ data, refresh }) {
         </div>
       </div>
 
+      <div className="inv-exportbar" style={{ borderBottom: "none", paddingBottom: 0 }}>
+        <span className="inv-exportbar-label">Brand</span>
+        <select
+          value={clientFilter}
+          onChange={e => setClientFilter(e.target.value)}
+          style={{ padding: "7px 11px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--bg-input,var(--bg-panel))", color: "var(--text)", fontSize: 13, fontWeight: 600, fontFamily: "inherit", minWidth: 180, cursor: "pointer" }}
+        >
+          <option value="all">All brands ({clientNames.length})</option>
+          {clientNames.map(c => <option key={c} value={c}>{c}</option>)}
+        </select>
+        {clientFilter !== "all" && (
+          <button className="inv-preset-chip" type="button" onClick={() => setClientFilter("all")}>✕ clear</button>
+        )}
+        <span style={{ marginLeft: "auto", fontSize: 12, color: "var(--text-muted)", fontWeight: 600 }}>
+          {clientFilter === "all" ? "All brands" : clientFilter} · {taxInvoices.length} tax invoice{taxInvoices.length === 1 ? "" : "s"}
+        </span>
+      </div>
+
       <div className="inv-exportbar">
         <span className="inv-exportbar-label">Export</span>
         <div className="inv-exportbar-presets">
@@ -6852,6 +6884,8 @@ function InvoicesSection({ data, refresh }) {
       <div style={{ padding: "0 14px 14px" }}>
         {invoices.length === 0 ? (
           <div className="empty">No invoices yet. Click NEW INVOICE to add one.</div>
+        ) : scoped.length === 0 ? (
+          <div className="empty">No invoices for {clientFilter}.</div>
         ) : (
           <div className="inv-table-wrap">
             <table className="inv-table">
@@ -6868,7 +6902,7 @@ function InvoicesSection({ data, refresh }) {
                 </tr>
               </thead>
               <tbody>
-                {invoices.slice().sort((a,b) => b.issueDate.localeCompare(a.issueDate)).map(inv => {
+                {scoped.slice().sort((a,b) => b.issueDate.localeCompare(a.issueDate)).map(inv => {
                   const pending = inv.total - inv.paid;
                   const pf = isProforma(inv);
                   const status = pf
