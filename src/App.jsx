@@ -1548,6 +1548,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "orders",     label: "Orders",          icon: ClipboardList,   admin: false },
     { id: "printorders", label: "Internal Print Orders", icon: Printer,   admin: false },
     { id: "rtoinventory", label: "RTO Inventory",  icon: Package,         admin: true  },
+    { id: "codremit",   label: "COD Remittance",  icon: Send,            admin: true  },
     { id: "prodlog",    label: "Production Log",  icon: Printer,         admin: false },
     { id: "support",    label: "Support Tickets", icon: MessageSquare,   enquiryStaff: true },
     { id: "clients",    label: "Clients",         icon: Users,           admin: true  },
@@ -1560,7 +1561,6 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "factoryinv", label: "2hr · Inventory", icon: Package,         admin: false },
     { id: "payroll",    label: "Payroll",         icon: Wallet,          admin: true  },
     { id: "ledger",     label: "Ledger",          icon: IndianRupee,     admin: true  },
-    { id: "codremit",   label: "COD Remittance",  icon: Send,            admin: true  },
     { id: "bankimport", label: "Bank Import",     icon: FileText,        admin: true  },
     { id: "pnl",        label: "P&L",             icon: TrendingUp,      admin: true  },
     // Hidden from the sidebar for now (not needed) — routes still exist, so
