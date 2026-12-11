@@ -1453,6 +1453,7 @@ function AuthenticatedApp({ profile, userEmail }) {
     yorakupnl:    <YorakuPnl />,
     bankimport:   <BankImport />,
     ledger:       isAdmin ? <Ledger /> : <div className="empty panel">Access denied.</div>,
+    codremit:     isAdmin ? <AdminCodRemittance /> : <div className="empty panel">Access denied.</div>,
     invoices:     (
       <div>
         <PageHeader title="Invoices" sub="create + manage Aviva sale invoices · GST tax invoices" />
@@ -1559,6 +1560,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "factoryinv", label: "2hr · Inventory", icon: Package,         admin: false },
     { id: "payroll",    label: "Payroll",         icon: Wallet,          admin: true  },
     { id: "ledger",     label: "Ledger",          icon: IndianRupee,     admin: true  },
+    { id: "codremit",   label: "COD Remittance",  icon: Send,            admin: true  },
     { id: "bankimport", label: "Bank Import",     icon: FileText,        admin: true  },
     { id: "pnl",        label: "P&L",             icon: TrendingUp,      admin: true  },
     // Hidden from the sidebar for now (not needed) — routes still exist, so
@@ -11282,6 +11284,233 @@ function CodPayoutModal({ tenant, batch, onClose, onSaved, call }) {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// ADMIN · COD REMITTANCE  — what to release to each brand, which order IDs
+// Aggregates delivered-but-unpaid COD across ALL brands into one payout
+// worklist. COD-only (matches each brand's own COD Recon numbers); a COD
+// order becomes "owed" once Delhivery marks it delivered and it isn't yet
+// covered by a cod_payouts row. Reuses CodPayoutModal to record a release.
+// ═══════════════════════════════════════════════════════════════════
+function AdminCodRemittance() {
+  const [tenants, setTenants] = useState([]);
+  const [batches, setBatches] = useState([]);
+  const [payouts, setPayouts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [showSettled, setShowSettled] = useState(false); // also show brands with nothing owed
+  const [payoutFor, setPayoutFor] = useState(null);       // { tenant, batch:{orders,amount} }
+  const [err, setErr] = useState(null);
+  const [copied, setCopied] = useState(null);             // tenant id just copied
+
+  const call = useCallback(async (payload) => {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) throw new Error("session expired");
+    const res = await fetch("/api/aviva-delhivery", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `aviva-delhivery ${res.status}`);
+    return body.data;
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [tList, bList, pList] = await Promise.all([
+        supabase.from("tenants").select("id,name,slug,is_test").then(r => r.data || []),
+        supabase.from("label_batches").select("id,tenant_id,order_code,shipments").then(r => r.data || []),
+        supabase.from("cod_payouts").select("tenant_id,amount,order_refs,order_count,paid_on,utr,note,created_at").then(r => r.data || []),
+      ]);
+      setTenants(tList); setBatches(bList); setPayouts(pList); setErr(null);
+    } catch (e) { setErr(e.message || String(e)); }
+    setLoading(false);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useMinutePoll(load);
+
+  const rows = useMemo(() => {
+    // paid order_refs + total paid out, per tenant
+    const paidByTenant = new Map(), paidOutByTenant = new Map();
+    for (const p of payouts) {
+      const set = paidByTenant.get(p.tenant_id) || new Set();
+      for (const r of (p.order_refs || [])) set.add(r);
+      paidByTenant.set(p.tenant_id, set);
+      paidOutByTenant.set(p.tenant_id, (paidOutByTenant.get(p.tenant_id) || 0) + (Number(p.amount) || 0));
+    }
+    // COD shipments grouped by tenant
+    const byTenant = new Map();
+    for (const b of batches) {
+      for (const s of (Array.isArray(b.shipments) ? b.shipments : [])) {
+        if (!s || !s.order_ref) continue;
+        if (String(s.payment_mode || "").toUpperCase() !== "COD") continue; // COD only
+        const arr = byTenant.get(b.tenant_id) || [];
+        arr.push({
+          order_ref: s.order_ref,
+          cod_amount: Number(s.cod_amount) || 0,
+          ship_status: s.ship_status || (s.awb ? "created" : null),
+          delivered_at: s.delivered_at || null,
+          customer: s.customer?.name || null,
+          awb: s.awb || null,
+        });
+        byTenant.set(b.tenant_id, arr);
+      }
+    }
+    const tMap = new Map(tenants.map(t => [t.id, t]));
+    const sum = a => a.reduce((s, o) => s + o.cod_amount, 0);
+    const out = [];
+    for (const [tid, orders] of byTenant.entries()) {
+      const t = tMap.get(tid);
+      if (!t || t.is_test) continue;
+      const paidRefs = paidByTenant.get(tid) || new Set();
+      const delivered = orders.filter(o => o.ship_status === "delivered");
+      const owed = delivered.filter(o => !paidRefs.has(o.order_ref))
+        .sort((a, b) => String(b.delivered_at || "").localeCompare(String(a.delivered_at || "")));
+      const inTransit = orders.filter(o => !["delivered", "rto", "cancelled"].includes(o.ship_status || ""));
+      out.push({
+        tenant: t,
+        owed, owedAmt: sum(owed),
+        inTransitAmt: sum(inTransit), inTransitN: inTransit.length,
+        collectedAmt: sum(delivered),
+        paidOut: paidOutByTenant.get(tid) || 0,
+      });
+    }
+    return out.sort((a, b) => b.owedAmt - a.owedAmt);
+  }, [tenants, batches, payouts]);
+
+  const pending = rows.filter(r => r.owed.length > 0);
+  const totalOwed = pending.reduce((s, r) => s + r.owedAmt, 0);
+  const totalInTransit = rows.reduce((s, r) => s + r.inTransitAmt, 0);
+  const totalPaidOut = rows.reduce((s, r) => s + r.paidOut, 0);
+  const visible = showSettled ? rows : pending;
+
+  const copyIds = (r) => {
+    const txt = r.owed.map(o => o.order_ref).join("\n");
+    navigator.clipboard?.writeText(txt);
+    setCopied(r.tenant.id);
+    setTimeout(() => setCopied(c => c === r.tenant.id ? null : c), 1500);
+  };
+  const exportCsv = () => {
+    const lines = [["Brand", "Order ID", "Customer", "AWB", "Delivered", "COD ₹"].join(",")];
+    for (const r of pending) for (const o of r.owed) {
+      lines.push([
+        `"${(r.tenant.name || "").replace(/"/g, '""')}"`,
+        `"${o.order_ref}"`,
+        `"${(o.customer || "").replace(/"/g, '""')}"`,
+        `"${o.awb || ""}"`,
+        (o.delivered_at || "").slice(0, 10),
+        o.cod_amount,
+      ].join(","));
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `COD_remittance_pending_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click(); URL.revokeObjectURL(url);
+  };
+
+  const KPI = ({ label, value, sub, tone }) => (
+    <div style={{ flex: "1 1 190px", border: "1px solid var(--border)", borderRadius: 14, padding: "14px 16px", background: "var(--bg-panel,#141414)" }}>
+      <div style={{ fontSize: 10.5, letterSpacing: ".12em", textTransform: "uppercase", color: "var(--text-muted)", fontWeight: 700 }}>{label}</div>
+      <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4, fontFamily: "var(--font-mono)", color: tone || "var(--text)" }}>{value}</div>
+      {sub && <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>{sub}</div>}
+    </div>
+  );
+
+  return (
+    <div>
+      <PageHeader title="COD Remittance" sub="what to release to each brand · delivered COD not yet paid out" />
+      <style>{`
+        .cr-kpis{display:flex;gap:12px;flex-wrap:wrap;margin:6px 0 16px}
+        .cr-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+        .cr-card{border:1px solid var(--border);border-radius:14px;background:var(--bg-panel,#141414);margin-bottom:12px;overflow:hidden}
+        .cr-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;cursor:pointer}
+        .cr-head:hover{background:rgba(255,255,255,.02)}
+        .cr-amt{font-family:var(--font-mono);font-weight:800;font-size:18px;color:#f59e0b}
+        .cr-orow{display:flex;align-items:center;gap:10px;padding:8px 16px;border-top:1px solid var(--border);font-size:12.5px}
+        .cr-orow .ref{font-family:var(--font-mono);font-weight:700;min-width:92px}
+        .cr-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        @media(max-width:620px){.cr-kpis>div{flex:1 1 100%}}
+      `}</style>
+
+      <div className="cr-kpis">
+        <KPI label="To release now" value={codINR(totalOwed)} sub={`${pending.length} brand${pending.length === 1 ? "" : "s"} · ${pending.reduce((s, r) => s + r.owed.length, 0)} orders`} tone={totalOwed > 0 ? "#f59e0b" : "var(--text)"} />
+        <KPI label="In transit (COD)" value={codINR(totalInTransit)} sub="not yet delivered" />
+        <KPI label="Paid out · lifetime" value={codINR(totalPaidOut)} sub="recorded releases" tone="#10b981" />
+      </div>
+
+      <div className="cr-bar">
+        <div style={{ fontSize: 12.5, color: "var(--text-muted)", maxWidth: 560 }}>
+          COD collected by Aviva is released to each brand in full (production is prepaid via wallet). An order lands here once Delhivery marks it delivered. Recording a payout clears it.
+        </div>
+        <div className="cr-acts" style={{ marginLeft: "auto" }}>
+          <label style={{ fontSize: 12, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+            <input type="checkbox" checked={showSettled} onChange={e => setShowSettled(e.target.checked)} /> show settled brands
+          </label>
+          <button className="btn-ghost sm" onClick={exportCsv} disabled={!pending.length}><Download size={13} /> Export CSV</button>
+          <button className="btn-ghost sm" onClick={load}><RefreshCw size={13} /> Refresh</button>
+        </div>
+      </div>
+
+      {err && <div style={{ color: "var(--ink-red,#ef4444)", fontSize: 12.5, marginBottom: 8 }}><AlertTriangle size={13} style={{ verticalAlign: -2 }} /> {err}</div>}
+
+      {loading && rows.length === 0 ? (
+        <div className="empty panel" style={{ padding: 32 }}>Loading COD remittance…</div>
+      ) : visible.length === 0 ? (
+        <div className="empty panel" style={{ padding: 28 }}>
+          {pending.length === 0 ? "Nothing to release — all delivered COD has been paid out. 🎉" : "No brands match."}
+        </div>
+      ) : visible.map(r => (
+        <details className="cr-card" key={r.tenant.id} open={r.owed.length > 0 && pending.length <= 3}>
+          <summary className="cr-head" style={{ listStyle: "none" }}>
+            <div>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>{r.tenant.name}</div>
+              <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
+                {r.owed.length > 0
+                  ? `${r.owed.length} delivered order${r.owed.length === 1 ? "" : "s"} to release`
+                  : "nothing owed"}
+                {r.inTransitN > 0 ? ` · ${r.inTransitN} in transit (${codINR(r.inTransitAmt)})` : ""}
+              </div>
+            </div>
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              {r.owedAmt > 0 && <span className="cr-amt">{codINR(r.owedAmt)}</span>}
+              {r.owed.length > 0 && (
+                <div className="cr-acts" onClick={e => e.preventDefault()}>
+                  <button className="btn-ghost sm" onClick={() => copyIds(r)}>
+                    {copied === r.tenant.id ? <><Check size={12} /> Copied</> : <><ClipboardCopy size={12} /> Copy IDs</>}
+                  </button>
+                  <button className="btn-primary sm" onClick={() => setPayoutFor({ tenant: r.tenant, batch: { orders: r.owed, amount: r.owedAmt } })}>
+                    <IndianRupee size={12} /> Release ({codINR(r.owedAmt)})
+                  </button>
+                </div>
+              )}
+            </div>
+          </summary>
+          {r.owed.map(o => (
+            <div className="cr-orow" key={o.order_ref}>
+              <span className="ref">{o.order_ref}</span>
+              <span style={{ color: "var(--text-muted)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {o.customer || "—"}{o.awb ? ` · ${o.awb}` : ""}
+              </span>
+              <span style={{ color: "var(--text-muted)", fontSize: 11.5, whiteSpace: "nowrap" }}>{o.delivered_at ? codDay(o.delivered_at.slice(0, 10)) : "—"}</span>
+              <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, minWidth: 74, textAlign: "right" }}>{codINR(o.cod_amount)}</span>
+            </div>
+          ))}
+        </details>
+      ))}
+
+      {payoutFor && (
+        <CodPayoutModal
+          tenant={payoutFor.tenant} batch={payoutFor.batch}
+          onClose={() => setPayoutFor(null)}
+          onSaved={() => { setPayoutFor(null); load(); }}
+          call={call}
+        />
+      )}
     </div>
   );
 }
