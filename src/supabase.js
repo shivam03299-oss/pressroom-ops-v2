@@ -2039,6 +2039,7 @@ export async function listOrderInvoices() {
   return rows.map(({ b, brand, total, subtotal, tax, half, issueDate, label, paid }) => ({
     id: `order:${b.id}`,
     source: "order",
+    tenantId: b.tenant_id,
     orderStatus: b.status || "",
     invoiceNumber: b.order_code || "—",
     issueDate,

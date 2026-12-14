@@ -6710,7 +6710,16 @@ function InvoicesSection({ data, refresh }) {
     return () => { alive = false; };
   }, [data.invoices]);
 
-  const invoices = useMemo(() => [...manualInvoices, ...orderInvoices], [manualInvoices, orderInvoices]);
+  // Once an ORDER row is converted to a real tax invoice, hide the derived
+  // order row so money totals never double-count (manual invoice replaces it).
+  const convertedOrderIds = useMemo(
+    () => new Set(manualInvoices.map(i => i?.meta?.fromOrderId).filter(Boolean)),
+    [manualInvoices]
+  );
+  const invoices = useMemo(
+    () => [...manualInvoices, ...orderInvoices.filter(o => !convertedOrderIds.has(o.id))],
+    [manualInvoices, orderInvoices, convertedOrderIds]
+  );
 
   // Brand-wise segregation: the client dropdown scopes the KPIs, the list and
   // the date-range export to a single brand (or all brands).
@@ -6773,6 +6782,50 @@ function InvoicesSection({ data, refresh }) {
       await generateInvoicesRangePDF(rangeInvoices, label, (n, t) => setGenMsg(`${n}/${t}`));
     } catch (e) { alert("PDF failed: " + (e?.message || e)); }
     finally { setGenerating(false); setGenMsg(""); }
+  };
+
+  // Convert a derived ORDER row into a real, numbered tax invoice. Carries the
+  // same amounts, pulls the client's GST billing block from the tenant, and
+  // tags meta.fromOrderId so the derived order row is suppressed afterwards.
+  const [converting, setConverting] = useState(null);
+  const convertToInvoice = async (orderInv) => {
+    if (!window.confirm(`Create a tax invoice for order ${orderInv.invoiceNumber} (${orderInv.client})? It gets a formal AI/ number and becomes editable.`)) return;
+    setConverting(orderInv.id);
+    try {
+      let clientBlock = { name: orderInv.client, legalName: "", gstin: "", address: "", stateCode: "07", stateName: "" };
+      if (orderInv.tenantId) {
+        const { data: t } = await supabase.from("tenants")
+          .select("name,bill_to_legal_name,bill_to_gstin,bill_to_address,bill_to_state_code,bill_to_state_name")
+          .eq("id", orderInv.tenantId).maybeSingle();
+        if (t) clientBlock = {
+          name: t.name || orderInv.client,
+          legalName: t.bill_to_legal_name || "",
+          gstin: t.bill_to_gstin || "",
+          address: t.bill_to_address || "",
+          stateCode: t.bill_to_state_code || "07",
+          stateName: t.bill_to_state_name || "",
+        };
+      }
+      const issueDate = orderInv.issueDate || new Date().toISOString().slice(0, 10);
+      const invoiceNumber = nextInvoiceNumber(invoices, issueDate, "invoice");
+      const payload = {
+        id: `inv${Date.now()}`,
+        invoiceNumber, issueDate, dueDate: null,
+        client: orderInv.client, label: orderInv.label,
+        subtotal: orderInv.subtotal, tax: orderInv.tax, total: orderInv.total, paid: orderInv.paid,
+        note: orderInv.note,
+        meta: {
+          ...(orderInv.meta || {}),
+          client: clientBlock,
+          isOrderCharge: false,
+          fromOrderId: orderInv.id,
+          orderCode: orderInv.meta?.orderCode || orderInv.invoiceNumber,
+        },
+      };
+      await insertRow("invoices", payload);
+      refresh();
+    } catch (e) { alert("Convert failed: " + (e?.message || e)); }
+    finally { setConverting(null); }
   };
 
   const addInvoice = async (inv) => {
@@ -6925,6 +6978,7 @@ function InvoicesSection({ data, refresh }) {
                       <td><span style={{ color, fontWeight: 700, fontSize: 10, letterSpacing: 0.5 }}>{status}</span></td>
                       <td style={{ whiteSpace: "nowrap" }}>
                         <button className="btn-ghost sm" onClick={() => downloadInvoice(inv)} style={{marginRight:4}} title="Download PDF" disabled={generating}>PDF</button>
+                        {inv.source === "order" && <button className="btn-ghost sm" onClick={() => convertToInvoice(inv)} style={{marginRight:4}} title="Create a formal numbered tax invoice from this order (client GST block pulled in)" disabled={converting === inv.id}>{converting === inv.id ? <Loader2 size={11} className="spin"/> : "→ INVOICE"}</button>}
                         {inv.source !== "order" && pending > 0.01 && <button className="btn-ghost sm" onClick={() => setPayFor(inv)} style={{marginRight:4}} title={pf ? "Record payment received against this proforma" : "Record a payment"}>PAY</button>}
                         {inv.source !== "order" && <button className="icon-btn" onClick={() => removeInvoice(inv.id)}><Trash2 size={11}/></button>}
                       </td>
