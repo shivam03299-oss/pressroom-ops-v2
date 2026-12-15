@@ -6718,6 +6718,7 @@ function InvoicesSection({ data, refresh }) {
   const [showNew, setShowNew] = useState(false);
   const [newDocType, setNewDocType] = useState("invoice");
   const [payFor, setPayFor] = useState(null);
+  const [editInv, setEditInv] = useState(null);
   const [generating, setGenerating] = useState(false);
   const [orderInvoices, setOrderInvoices] = useState([]);
   const [fromDate, setFromDate] = useState("");
@@ -6871,6 +6872,18 @@ function InvoicesSection({ data, refresh }) {
     } catch (e) { alert("Failed: " + (e?.message || e)); }
     finally { setGenerating(false); }
   };
+  // Edit an existing manual invoice / proforma — update the row in place
+  // (keeps its number + id; no auto-PDF, user can re-download from the row).
+  const updateInvoice = async (inv) => {
+    setGenerating(true);
+    try {
+      const total = Math.round((Number(inv.subtotal) + Number(inv.tax)) * 100) / 100;
+      const { docType, id, ...rest } = inv;
+      await updateRow("invoices", id, { ...rest, total });
+      refresh(); setEditInv(null);
+    } catch (e) { alert("Update failed: " + (e?.message || e)); }
+    finally { setGenerating(false); }
+  };
   const downloadInvoice = async (inv) => {
     setGenerating(true);
     try { await generateInvoicePDF(inv); }
@@ -7006,6 +7019,7 @@ function InvoicesSection({ data, refresh }) {
                       <td style={{ whiteSpace: "nowrap" }}>
                         <button className="btn-ghost sm" onClick={() => downloadInvoice(inv)} style={{marginRight:4}} title="Download PDF" disabled={generating}>PDF</button>
                         {inv.source === "order" && <button className="btn-ghost sm" onClick={() => convertToInvoice(inv)} style={{marginRight:4}} title="Create a formal numbered tax invoice from this order (client GST block pulled in)" disabled={converting === inv.id}>{converting === inv.id ? <Loader2 size={11} className="spin"/> : "→ INVOICE"}</button>}
+                        {inv.source !== "order" && <button className="btn-ghost sm" onClick={() => setEditInv(inv)} style={{marginRight:4}} title="Edit this invoice / proforma">EDIT</button>}
                         {inv.source !== "order" && pending > 0.01 && <button className="btn-ghost sm" onClick={() => setPayFor(inv)} style={{marginRight:4}} title={pf ? "Record payment received against this proforma" : "Record a payment"}>PAY</button>}
                         {inv.source !== "order" && <button className="icon-btn" onClick={() => removeInvoice(inv.id)}><Trash2 size={11}/></button>}
                       </td>
@@ -7019,27 +7033,40 @@ function InvoicesSection({ data, refresh }) {
       </div>
 
       {showNew && <InvoiceModal onClose={() => setShowNew(false)} onSubmit={addInvoice} docType={newDocType}/>}
+      {editInv && <InvoiceModal existing={editInv} docType={isProforma(editInv) ? "proforma" : "invoice"} onClose={() => setEditInv(null)} onSubmit={updateInvoice}/>}
       {payFor && <PaymentModal invoice={payFor} onClose={() => setPayFor(null)} onSubmit={(amt) => recordPayment(payFor, amt)}/>}
     </section>
   );
 }
 
-function InvoiceModal({ onClose, onSubmit, docType = "invoice" }) {
+function InvoiceModal({ onClose, onSubmit, docType = "invoice", existing = null }) {
   const isProforma = docType === "proforma";
-  const [client, setClient] = useState({ name: "", legalName: "", gstin: "", address: "", stateCode: "07" });
+  const ex = existing;
+  const exC = ex?.meta?.client || {};
+  const [client, setClient] = useState({
+    name: ex?.client || exC.name || "",
+    legalName: exC.legalName || "",
+    gstin: exC.gstin || "",
+    address: exC.address || "",
+    stateCode: exC.stateCode || "07",
+  });
   const applyPreset = (brandName) => {
     const p = CLIENT_PRESETS[brandName];
     if (!p) return;
     setClient({ name: brandName, legalName: p.legalName || "", gstin: p.gstin || "", address: p.address || "", stateCode: p.stateCode || "07" });
   };
-  const [issueDate, setIssueDate] = useState(today());
-  const [dueDate, setDueDate] = useState("");
-  const [sacCode, setSacCode] = useState("998912");
-  const [note, setNote] = useState("");
-  const [lines, setLines] = useState([{ particulars: "", rate: 0, qty: 1 }]);
-  const [invoiceNumber, setInvoiceNumber] = useState("");
-  const [gstRate, setGstRate] = useState(18); // selectable per invoice: 5% or 18%
-  const [paidReceived, setPaidReceived] = useState(""); // advance received (proforma)
+  const [issueDate, setIssueDate] = useState(ex?.issueDate || today());
+  const [dueDate, setDueDate] = useState(ex?.dueDate || "");
+  const [sacCode, setSacCode] = useState(ex?.meta?.sacCode || "998912");
+  const [note, setNote] = useState(ex?.note || "");
+  const [lines, setLines] = useState(
+    ex?.meta?.lines?.length
+      ? ex.meta.lines.map(l => ({ particulars: l.particulars || "", rate: Number(l.rate) || 0, qty: Number(l.qty) || 0 }))
+      : [{ particulars: "", rate: 0, qty: 1 }]
+  );
+  const [invoiceNumber, setInvoiceNumber] = useState(ex?.invoiceNumber || "");
+  const [gstRate, setGstRate] = useState(ex?.meta?.tax?.rate || 18); // selectable per invoice: 5% or 18%
+  const [paidReceived, setPaidReceived] = useState(ex && isProforma ? String(ex.paid || "") : ""); // advance received (proforma)
 
   const subtotal = lines.reduce((s, l) => s + (Number(l.rate) || 0) * (Number(l.qty) || 0), 0);
   const isIntraState = client.stateCode === "07"; // Delhi (your home state)
@@ -7067,6 +7094,7 @@ function InvoiceModal({ onClose, onSubmit, docType = "invoice" }) {
   const handleSubmit = () => {
     const stateName = STATE_BY_CODE[client.stateCode] || "Delhi";
     onSubmit({
+      id: ex?.id,
       invoiceNumber: invoiceNumber.trim(),
       client: client.name.trim(),
       issueDate,
@@ -7075,7 +7103,7 @@ function InvoiceModal({ onClose, onSubmit, docType = "invoice" }) {
       label: lines[0].particulars + (lines.length > 1 ? ` + ${lines.length - 1} more` : ""),
       subtotal: +subtotal.toFixed(2),
       tax,
-      paid: isProforma ? Math.max(0, Number(paidReceived) || 0) : 0,
+      paid: isProforma ? Math.max(0, Number(paidReceived) || 0) : (ex ? Number(ex.paid) || 0 : 0),
       note,
       meta: {
         docType,
@@ -7102,7 +7130,7 @@ function InvoiceModal({ onClose, onSubmit, docType = "invoice" }) {
   };
 
   return (
-    <Modal onClose={onClose} title={isProforma ? "NEW PROFORMA INVOICE (PFI)" : "NEW INVOICE"} wide>
+    <Modal onClose={onClose} title={ex ? (isProforma ? "EDIT PROFORMA (PFI)" : "EDIT INVOICE") : (isProforma ? "NEW PROFORMA INVOICE (PFI)" : "NEW INVOICE")} wide>
       <div className="form">
         <div className="inv-section-head">CLIENT</div>
         {Object.keys(CLIENT_PRESETS).length > 0 && (
@@ -7206,7 +7234,7 @@ function InvoiceModal({ onClose, onSubmit, docType = "invoice" }) {
       </div>
       <div className="modal-foot">
         <button className="btn-ghost" onClick={onClose}>CANCEL</button>
-        <button className="btn-primary" disabled={!canSubmit} onClick={handleSubmit}>CREATE &amp; DOWNLOAD PDF →</button>
+        <button className="btn-primary" disabled={!canSubmit} onClick={handleSubmit}>{ex ? "SAVE CHANGES" : "CREATE & DOWNLOAD PDF →"}</button>
       </div>
     </Modal>
   );
