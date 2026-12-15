@@ -683,8 +683,8 @@ function repeatSkuPageHTML(items, mockups) {
   return `<div style="width:760px;height:1075px;padding:34px 38px;display:flex;flex-direction:column;gap:14px;box-sizing:border-box;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;background:#fff">${blocks}</div>`;
 }
 
-async function exportRepeatSkusPDF(order, items, mockups) {
-  if (!items.length) { alert("No repeat SKUs in this order."); return; }
+async function exportRepeatSkusPDF(order, items, mockups, kind = "Repeat") {
+  if (!items.length) { alert("No SKUs to export in this order."); return; }
   // Preload every mockup (crossOrigin) so html2canvas captures them.
   const urls = [];
   for (const it of items) {
@@ -714,7 +714,7 @@ async function exportRepeatSkusPDF(order, items, mockups) {
       pdf.addImage(img, "JPEG", (pageW - w) / 2, margin, w, h);
     } finally { document.body.removeChild(host); }
   }
-  pdf.save(`Repeat_SKUs_${order.id}.pdf`.replace(/[^\w.-]+/g, "_"));
+  pdf.save(`${kind}_SKUs_${order.id}.pdf`.replace(/[^\w.-]+/g, "_"));
 }
 
 // Worker payslip — plain-language PDF a worker can read on a phone.
@@ -3630,8 +3630,32 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
         .sort((a, b) => b.pcs - a.pcs);
       if (!items.length) { alert("No repeat SKUs — every product in this order is new (not run in the last 15 days)."); return; }
       const mockups = await resolveCcImages(items.map(i => i.product));
-      await exportRepeatSkusPDF(order, items, mockups);
+      await exportRepeatSkusPDF(order, items, mockups, "Repeat");
     } catch (e) { alert("Repeat SKUs export failed: " + (e.message || e)); }
+  };
+
+  // New Prints Export — the complement of Repeat: this order's new / first-time
+  // SKUs (product NOT seen in another CC order in the last 15 days). Same PDF
+  // format (front/back mockups + qty, 3 per page). Repeat SKUs excluded.
+  const exportNewSkus = async (order) => {
+    try {
+      const d = new Date(); d.setDate(d.getDate() - 15);
+      const cutoff = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      const prior = new Set();
+      for (const o of (data.orders || [])) {
+        if (!o || o.id === order.id) continue;
+        if (o.client !== "Culture Circle" && !String(o.id).startsWith("ORD-CU")) continue;
+        if ((o.date || "") < cutoff) continue;
+        for (const it of (o.items || [])) if (it && it.product) prior.add(String(it.product).trim());
+      }
+      const items = (order.items || [])
+        .map(it => ({ product: it.product, pcs: Object.values(it.sizes || {}).reduce((a, b) => a + (Number(b) || 0), 0) }))
+        .filter(it => it.product && !prior.has(String(it.product).trim()) && it.pcs > 0)
+        .sort((a, b) => b.pcs - a.pcs);
+      if (!items.length) { alert("No new SKUs — every product in this order has already been run in the last 15 days."); return; }
+      const mockups = await resolveCcImages(items.map(i => i.product));
+      await exportRepeatSkusPDF(order, items, mockups, "New_Prints");
+    } catch (e) { alert("New prints export failed: " + (e.message || e)); }
   };
 
   // Download the DTF sheet AND stamp who/when exported it, so the button turns
@@ -3768,7 +3792,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
       </div>
 
       <div className="order-list">
-        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)} onToggleSentCc={() => toggleSentCc(o)} onToggleDispatchedBadli={() => toggleDispatchedBadli(o)} onRepeatExport={() => exportRepeatSkus(o)}/>)}
+        {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)} onToggleSentCc={() => toggleSentCc(o)} onToggleDispatchedBadli={() => toggleDispatchedBadli(o)} onRepeatExport={() => exportRepeatSkus(o)} onNewExport={() => exportNewSkus(o)}/>)}
         {orders.length === 0 && <div className="empty panel">No orders. Add one to get started.</div>}
       </div>
 
@@ -3984,7 +4008,7 @@ async function resolveCcImages(names) {
   return fresh;
 }
 
-function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod, onToggleSentCc, onToggleDispatchedBadli, onRepeatExport }) {
+function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod, onToggleSentCc, onToggleDispatchedBadli, onRepeatExport, onNewExport }) {
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [mockups, setMockups] = useState({});
@@ -4088,6 +4112,9 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
             <button className="btn-ghost sm" onClick={() => exportPrintedCSV(order)} title="Download printed pieces (rows = product, columns = size)">EXPORT</button>
             {isCC && onRepeatExport && (
               <button className="btn-ghost sm" onClick={onRepeatExport} title="Download a PDF of the repeat / already-run SKUs in this order — front & back mockups + quantity (new SKUs excluded)">REPEAT SKUS EXPORT</button>
+            )}
+            {isCC && onNewExport && (
+              <button className="btn-ghost sm" onClick={onNewExport} title="Download a PDF of the new / first-time SKUs in this order — front & back mockups + quantity (repeat SKUs excluded)">NEW PRINTS EXPORT</button>
             )}
             {onLog && !done && order.status !== "completed" && <button className="btn-ghost sm" onClick={() => setShowLog(true)} title="Record how many pieces you printed for this order — by product & size">LOG PRODUCTION</button>}
             {!done && order.status !== "completed" && <button className="btn-ghost sm" onClick={onDone}>MARK DONE</button>}
