@@ -1461,6 +1461,7 @@ function AuthenticatedApp({ profile, userEmail }) {
     bankimport:   <BankImport />,
     ledger:       isAdmin ? <Ledger /> : <div className="empty panel">Access denied.</div>,
     codremit:     isAdmin ? <AdminCodRemittance /> : <div className="empty panel">Access denied.</div>,
+    walletrecharges: isAdmin ? <AdminWalletRecharges /> : <div className="empty panel">Access denied.</div>,
     invoices:     (
       <div>
         <PageHeader title="Invoices" sub="create + manage Aviva sale invoices · GST tax invoices" />
@@ -1568,6 +1569,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "factoryinv", label: "2hr · Inventory", icon: Package,         admin: false },
     { id: "payroll",    label: "Payroll",         icon: Wallet,          admin: true  },
     { id: "ledger",     label: "Ledger",          icon: IndianRupee,     admin: true  },
+    { id: "walletrecharges", label: "Wallet Recharges", icon: CreditCard, admin: true },
     { id: "bankimport", label: "Bank Import",     icon: FileText,        admin: true  },
     { id: "pnl",        label: "P&L",             icon: TrendingUp,      admin: true  },
     // Hidden from the sidebar for now (not needed) — routes still exist, so
@@ -6714,6 +6716,114 @@ function FounderSharesModal({ settings, onClose, onSubmit }) {
         <button className="btn-primary" disabled={!valid} onClick={() => onSubmit(s)}>SAVE →</button>
       </div>
     </Modal>
+  );
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// ADMIN · WALLET RECHARGES — every client top-up: amount, GST, status, ref
+// ═══════════════════════════════════════════════════════════════════
+function AdminWalletRecharges() {
+  const [rows, setRows] = useState([]);
+  const [tmap, setTmap] = useState({});
+  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [brand, setBrand] = useState("all");
+  const [q, setQ] = useState("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [rc, t] = await Promise.all([
+        supabase.from("client_recharges").select("*").order("created_at", { ascending: false }).then(r => r.data || []),
+        supabase.from("tenants").select("id,name,is_test").then(r => r.data || []),
+      ]);
+      setRows(rc);
+      setTmap(Object.fromEntries(t.map(x => [x.id, x])));
+    } catch (e) { console.error("[WalletRecharges] load failed", e); }
+    setLoading(false);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  useMinutePoll(load);
+
+  const nameOf = (tid) => tmap[tid]?.name || tid || "—";
+  const brands = useMemo(() => [...new Set(rows.map(r => nameOf(r.tenant_id)).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [rows, tmap]);
+  const inr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  const dt = (d) => d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+
+  const scoped = useMemo(() => rows.filter(r => {
+    const bn = nameOf(r.tenant_id);
+    if (statusFilter !== "all" && (r.status || "").toLowerCase() !== statusFilter) return false;
+    if (brand !== "all" && bn !== brand) return false;
+    if (q) { const s = q.toLowerCase(); if (!(bn.toLowerCase().includes(s) || (r.cashfree_link_id || "").toLowerCase().includes(s))) return false; }
+    return true;
+  }), [rows, tmap, statusFilter, brand, q]);
+
+  const sumGross = (arr) => arr.reduce((s, r) => s + Number(r.gross_amount || r.amount || 0), 0);
+  const collected = sumGross(scoped.filter(r => r.status === "paid"));
+  const pending = sumGross(scoped.filter(r => r.status === "pending"));
+  const sel = { padding: "7px 11px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--bg-input,var(--bg-panel))", color: "var(--text)", fontSize: 13, fontWeight: 600, fontFamily: "inherit" };
+  const stColor = (s) => s === "paid" ? "var(--ink-green)" : s === "pending" ? "var(--ink-amber)" : "var(--ink-red,#ef4444)";
+
+  return (
+    <div>
+      <PageHeader title="Wallet Recharges" sub="every client wallet top-up · amount · GST · status · payment reference" />
+      <div className="inv-kpi-grid">
+        <div className="inv-kpi"><div className="panel-sub">COLLECTED (PAID)</div><div className="mono inv-kpi-val" style={{ color: "var(--ink-green)" }}>{inr(collected)}</div></div>
+        <div className="inv-kpi"><div className="panel-sub">PENDING</div><div className="mono inv-kpi-val" style={{ color: pending > 0 ? "var(--ink-amber)" : "var(--text-dim)" }}>{inr(pending)}</div></div>
+        <div className="inv-kpi"><div className="panel-sub">RECHARGES</div><div className="mono inv-kpi-val">{scoped.length}</div></div>
+      </div>
+
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", margin: "12px 0" }}>
+        <select value={brand} onChange={e => setBrand(e.target.value)} style={{ ...sel, minWidth: 170 }}>
+          <option value="all">All brands ({brands.length})</option>
+          {brands.map(b => <option key={b} value={b}>{b}</option>)}
+        </select>
+        <div style={{ display: "inline-flex", border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden" }}>
+          {["all", "paid", "pending", "failed"].map(s => (
+            <button key={s} type="button" onClick={() => setStatusFilter(s)}
+              style={{ padding: "7px 13px", fontSize: 12, fontWeight: 700, textTransform: "capitalize", cursor: "pointer", border: "none", background: statusFilter === s ? "var(--ink-accent,#2C5CFF)" : "transparent", color: statusFilter === s ? "#fff" : "var(--text)" }}>{s}</button>
+          ))}
+        </div>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search brand or reference…" style={{ ...sel, flex: "1 1 200px", fontWeight: 400 }} />
+        <button className="btn-ghost sm" onClick={load}><RefreshCw size={13} /> Refresh</button>
+      </div>
+
+      {loading && rows.length === 0 ? (
+        <div className="empty panel" style={{ padding: 32 }}>Loading recharges…</div>
+      ) : scoped.length === 0 ? (
+        <div className="empty panel" style={{ padding: 24 }}>No recharges match.</div>
+      ) : (
+        <div className="inv-table-wrap">
+          <table className="inv-table">
+            <thead><tr>
+              <th>DATE</th><th>BRAND</th>
+              <th style={{ textAlign: "right" }}>BASE</th><th style={{ textAlign: "right" }}>GST</th><th style={{ textAlign: "right" }}>COLLECTED</th>
+              <th>STATUS</th><th>METHOD</th><th>REFERENCE / LINK ID</th><th>PAID AT</th>
+            </tr></thead>
+            <tbody>
+              {scoped.map(r => {
+                const base = Number(r.amount || 0);
+                const gross = Number(r.gross_amount || r.amount || 0);
+                const gst = +(gross - base).toFixed(2);
+                return (
+                  <tr key={r.id}>
+                    <td className="mono dim">{dt(r.created_at)}</td>
+                    <td>{nameOf(r.tenant_id)}</td>
+                    <td className="mono" style={{ textAlign: "right" }}>{inr(base)}</td>
+                    <td className="mono" style={{ textAlign: "right" }}>{inr(gst)}</td>
+                    <td className="mono" style={{ textAlign: "right", fontWeight: 600 }}>{inr(gross)}</td>
+                    <td><span style={{ color: stColor(r.status), fontWeight: 700, fontSize: 10.5, letterSpacing: 0.4, textTransform: "uppercase" }}>{r.status || "—"}</span></td>
+                    <td className="dim" style={{ textTransform: "capitalize" }}>{r.payment_method || "—"}</td>
+                    <td className="mono" style={{ fontSize: 11 }}>{r.cashfree_link_id || "—"}</td>
+                    <td className="mono dim">{dt(r.paid_at)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 
