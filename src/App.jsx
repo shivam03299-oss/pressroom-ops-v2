@@ -6729,6 +6729,9 @@ function AdminWalletRecharges() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [brand, setBrand] = useState("all");
   const [q, setQ] = useState("");
+  const [dpreset, setDpreset] = useState("all");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -6750,13 +6753,30 @@ function AdminWalletRecharges() {
   const inr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
   const dt = (d) => d ? new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
 
+  // Date range (IST) from the selected preset, or the custom From/To inputs.
+  const istDay = (d) => d ? new Date(d).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) : "";
+  const addDays = (iso, n) => { const d = new Date(iso + "T00:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  const { rFrom, rTo } = useMemo(() => {
+    const t0 = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+    switch (dpreset) {
+      case "today": return { rFrom: t0, rTo: t0 };
+      case "yesterday": return { rFrom: addDays(t0, -1), rTo: addDays(t0, -1) };
+      case "7d": return { rFrom: addDays(t0, -6), rTo: t0 };
+      case "30d": return { rFrom: addDays(t0, -29), rTo: t0 };
+      case "month": return { rFrom: t0.slice(0, 8) + "01", rTo: t0 };
+      case "custom": return { rFrom: fromDate, rTo: toDate };
+      default: return { rFrom: "", rTo: "" };
+    }
+  }, [dpreset, fromDate, toDate]);
+
   const scoped = useMemo(() => rows.filter(r => {
     const bn = nameOf(r.tenant_id);
     if (statusFilter !== "all" && (r.status || "").toLowerCase() !== statusFilter) return false;
     if (brand !== "all" && bn !== brand) return false;
+    if (rFrom || rTo) { const day = istDay(r.created_at); if (rFrom && day < rFrom) return false; if (rTo && day > rTo) return false; }
     if (q) { const s = q.toLowerCase(); if (!(bn.toLowerCase().includes(s) || (r.cashfree_link_id || "").toLowerCase().includes(s))) return false; }
     return true;
-  }), [rows, tmap, statusFilter, brand, q]);
+  }), [rows, tmap, statusFilter, brand, q, rFrom, rTo]);
 
   const sumGross = (arr) => arr.reduce((s, r) => s + Number(r.gross_amount || r.amount || 0), 0);
   const collected = sumGross(scoped.filter(r => r.status === "paid"));
@@ -6773,7 +6793,20 @@ function AdminWalletRecharges() {
         <div className="inv-kpi"><div className="panel-sub">RECHARGES</div><div className="mono inv-kpi-val">{scoped.length}</div></div>
       </div>
 
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", margin: "12px 0" }}>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "12px 0 2px" }}>
+        <div style={{ display: "inline-flex", border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden", flexWrap: "wrap" }}>
+          {[["all", "All time"], ["today", "Today"], ["yesterday", "Yesterday"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["month", "This month"]].map(([k, lbl]) => (
+            <button key={k} type="button" onClick={() => setDpreset(k)}
+              style={{ padding: "7px 13px", fontSize: 12, fontWeight: 700, cursor: "pointer", border: "none", borderRight: "1px solid var(--border)", background: dpreset === k ? "var(--ink-accent,#2C5CFF)" : "transparent", color: dpreset === k ? "#fff" : "var(--text)" }}>{lbl}</button>
+          ))}
+        </div>
+        <label style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 5 }}>FROM
+          <input type="date" value={fromDate} onChange={e => { setFromDate(e.target.value); setDpreset("custom"); }} style={sel} /></label>
+        <label style={{ fontSize: 11, color: "var(--text-muted)", display: "flex", alignItems: "center", gap: 5 }}>TO
+          <input type="date" value={toDate} onChange={e => { setToDate(e.target.value); setDpreset("custom"); }} style={sel} /></label>
+      </div>
+
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", margin: "6px 0 12px" }}>
         <select value={brand} onChange={e => setBrand(e.target.value)} style={{ ...sel, minWidth: 170 }}>
           <option value="all">All brands ({brands.length})</option>
           {brands.map(b => <option key={b} value={b}>{b}</option>)}
