@@ -10,7 +10,7 @@ import {
   CreditCard, ShieldCheck, Home
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Cell, PieChart, Pie } from "recharts";
-import { supabase, fetchAll, insertRow, updateRow, deleteRow, subscribe, signIn, signOut, getSession, getProfile, fetchTenant, fetchShopifyOrders, syncShopifyOrders, updatePodStatus, listLabelBatches, listAllLabelBatchesAdmin, listLabelLines, listRtoConsumedRefs, updateLabelBatchStatus, signLabelFileUrl, listTenantsMap, listOrderInvoices, trackingUrl, LABEL_STATUS, LABEL_STATUS_FLOW, productionLinePrice, pieceBasePrice, pieceCostInclGst, parseOrdersCsv, packLabelLine, packLabelLineRef, packBatch, getWalletBalance, logNotification, listNotifications, listAllCatalogProductsAdmin, saveCatalogProduct, setCatalogProductPublished, setCatalogProductSoldOut, deleteCatalogProduct, uploadCatalogImage, slugifyProductName, CATALOG_FAMILIES, listEnquiries, updateEnquiry, createCashfreePaymentLink, uploadDesignFile, saveClientProducts, setShipmentManualAwb, parseBankStatementPdf, saveBankTransactions, LEDGER_BRANDS, LEDGER_CATS, fetchLedgerMonth, addLedgerEntry, updateLedgerEntry, deleteLedgerEntry, fetchMonthClose, saveMonthClose, getEmployeeProfile, saveEmployeeProfile, uploadEmployeeDoc, signEmployeeDoc, listEmployeeProfilesAdmin, listAllTickets, addTicketMessage, setTicketStatus, chargesStandardShipping, shippingBase } from "./supabase.js";
+import { supabase, fetchAll, insertRow, updateRow, deleteRow, subscribe, signIn, signOut, getSession, getProfile, fetchTenant, fetchShopifyOrders, syncShopifyOrders, updatePodStatus, listLabelBatches, listAllLabelBatchesAdmin, listLabelLines, listRtoConsumedRefs, updateLabelBatchStatus, signLabelFileUrl, listTenantsMap, listOrderInvoices, listRechargeInvoices, trackingUrl, LABEL_STATUS, LABEL_STATUS_FLOW, productionLinePrice, pieceBasePrice, pieceCostInclGst, parseOrdersCsv, packLabelLine, packLabelLineRef, packBatch, getWalletBalance, logNotification, listNotifications, listAllCatalogProductsAdmin, saveCatalogProduct, setCatalogProductPublished, setCatalogProductSoldOut, deleteCatalogProduct, uploadCatalogImage, slugifyProductName, CATALOG_FAMILIES, listEnquiries, updateEnquiry, createCashfreePaymentLink, uploadDesignFile, saveClientProducts, setShipmentManualAwb, parseBankStatementPdf, saveBankTransactions, LEDGER_BRANDS, LEDGER_CATS, fetchLedgerMonth, addLedgerEntry, updateLedgerEntry, deleteLedgerEntry, fetchMonthClose, saveMonthClose, getEmployeeProfile, saveEmployeeProfile, uploadEmployeeDoc, signEmployeeDoc, listEmployeeProfilesAdmin, listAllTickets, addTicketMessage, setTicketStatus, chargesStandardShipping, shippingBase } from "./supabase.js";
 import { ProductDetail, SavedProductMockup, savedMockupFaces, PORTAL_CSS, CATALOG_MOCK, placementPrice, STUDIO_GST_RATE } from "./Portal.jsx";
 import { downloadRechargeInvoice } from "./walletInvoice.js";
 import { useSmartHeader } from "./useSmartHeader.js";
@@ -6888,33 +6888,27 @@ function InvoicesSection({ data, refresh }) {
   const [payFor, setPayFor] = useState(null);
   const [editInv, setEditInv] = useState(null);
   const [generating, setGenerating] = useState(false);
-  const [orderInvoices, setOrderInvoices] = useState([]);
+  const [rechargeInvoices, setRechargeInvoices] = useState([]);
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [preset, setPreset] = useState("all");
   const [genMsg, setGenMsg] = useState("");
   const [clientFilter, setClientFilter] = useState("all");  // brand-wise segregation
 
-  // Brand/client ORDER charges (label batches billed to the prepaid wallet)
-  // are surfaced datewise alongside the manual GST invoices. Derived +
-  // read-only — they always reflect live orders and never duplicate.
+  // Wallet/POD clients are invoiced at RECHARGE (GST is charged once on top-up),
+  // so each paid recharge is their tax invoice — surfaced here alongside the
+  // manual GST invoices. Per-order wallet debits are ex-GST and are NOT shown.
   useEffect(() => {
     let alive = true;
-    listOrderInvoices()
-      .then(rows => { if (alive) setOrderInvoices(rows); })
-      .catch(e => console.error("order invoices", e));
+    listRechargeInvoices()
+      .then(rows => { if (alive) setRechargeInvoices(rows); })
+      .catch(e => console.error("recharge invoices", e));
     return () => { alive = false; };
   }, [data.invoices]);
 
-  // Once an ORDER row is converted to a real tax invoice, hide the derived
-  // order row so money totals never double-count (manual invoice replaces it).
-  const convertedOrderIds = useMemo(
-    () => new Set(manualInvoices.map(i => i?.meta?.fromOrderId).filter(Boolean)),
-    [manualInvoices]
-  );
   const invoices = useMemo(
-    () => [...manualInvoices, ...orderInvoices.filter(o => !convertedOrderIds.has(o.id))],
-    [manualInvoices, orderInvoices, convertedOrderIds]
+    () => [...manualInvoices, ...rechargeInvoices],
+    [manualInvoices, rechargeInvoices]
   );
 
   // Brand-wise segregation: the client dropdown scopes the KPIs, the list and
@@ -7068,7 +7062,13 @@ function InvoicesSection({ data, refresh }) {
   };
   const downloadInvoice = async (inv) => {
     setGenerating(true);
-    try { await generateInvoicePDF(inv); }
+    try {
+      if (inv.source === "recharge" && inv.meta?.recharge) {
+        await downloadRechargeInvoice({ recharge: inv.meta.recharge, tenant: inv.meta.tenant });
+      } else {
+        await generateInvoicePDF(inv);
+      }
+    }
     catch (e) { alert("PDF failed: " + (e?.message || e)); }
     finally { setGenerating(false); }
   };
@@ -7188,7 +7188,7 @@ function InvoicesSection({ data, refresh }) {
                     : pending <= 0.01 ? "var(--ink-green)" : inv.paid > 0 ? "var(--ink-amber)" : "var(--ink-red)";
                   return (
                     <tr key={inv.id}>
-                      <td className="mono">{inv.invoiceNumber || "—"}{inv.source === "order" && <span style={{ marginLeft: 6, fontSize: 8.5, fontWeight: 700, letterSpacing: 0.5, padding: "1px 5px", borderRadius: 4, background: "var(--bg-soft, rgba(127,127,127,0.16))", color: "var(--text-muted)", verticalAlign: "middle" }}>ORDER</span>}{pf && <span style={{ marginLeft: 6, fontSize: 8.5, fontWeight: 700, letterSpacing: 0.5, padding: "1px 5px", borderRadius: 4, background: "color-mix(in srgb, var(--ink-accent) 16%, transparent)", color: "var(--ink-accent)", verticalAlign: "middle" }}>PFI</span>}</td>
+                      <td className="mono">{inv.invoiceNumber || "—"}{inv.source === "recharge" && <span style={{ marginLeft: 6, fontSize: 8.5, fontWeight: 700, letterSpacing: 0.5, padding: "1px 5px", borderRadius: 4, background: "var(--bg-soft, rgba(127,127,127,0.16))", color: "var(--text-muted)", verticalAlign: "middle" }}>RECHARGE</span>}{pf && <span style={{ marginLeft: 6, fontSize: 8.5, fontWeight: 700, letterSpacing: 0.5, padding: "1px 5px", borderRadius: 4, background: "color-mix(in srgb, var(--ink-accent) 16%, transparent)", color: "var(--ink-accent)", verticalAlign: "middle" }}>PFI</span>}</td>
                       <td className="mono dim">{inv.issueDate}</td>
                       <td>{inv.client}</td>
                       <td style={{ maxWidth: 220, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{inv.label || "—"}</td>
@@ -7200,10 +7200,9 @@ function InvoicesSection({ data, refresh }) {
                       <td><span style={{ color, fontWeight: 700, fontSize: 10, letterSpacing: 0.5 }}>{status}</span></td>
                       <td style={{ whiteSpace: "nowrap" }}>
                         <button className="btn-ghost sm" onClick={() => downloadInvoice(inv)} style={{marginRight:4}} title="Download PDF" disabled={generating}>PDF</button>
-                        {inv.source === "order" && <button className="btn-ghost sm" onClick={() => convertToInvoice(inv)} style={{marginRight:4}} title="Create a formal numbered tax invoice from this order (client GST block pulled in)" disabled={converting === inv.id}>{converting === inv.id ? <Loader2 size={11} className="spin"/> : "→ INVOICE"}</button>}
-                        {inv.source !== "order" && <button className="btn-ghost sm" onClick={() => setEditInv(inv)} style={{marginRight:4}} title="Edit this invoice / proforma">EDIT</button>}
-                        {inv.source !== "order" && pending > 0.01 && <button className="btn-ghost sm" onClick={() => setPayFor(inv)} style={{marginRight:4}} title={pf ? "Record payment received against this proforma" : "Record a payment"}>PAY</button>}
-                        {inv.source !== "order" && <button className="icon-btn" onClick={() => removeInvoice(inv.id)}><Trash2 size={11}/></button>}
+                        {!inv.source && <button className="btn-ghost sm" onClick={() => setEditInv(inv)} style={{marginRight:4}} title="Edit this invoice / proforma">EDIT</button>}
+                        {!inv.source && pending > 0.01 && <button className="btn-ghost sm" onClick={() => setPayFor(inv)} style={{marginRight:4}} title={pf ? "Record payment received against this proforma" : "Record a payment"}>PAY</button>}
+                        {!inv.source && <button className="icon-btn" onClick={() => removeInvoice(inv.id)}><Trash2 size={11}/></button>}
                       </td>
                     </tr>
                   );

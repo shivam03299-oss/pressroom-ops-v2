@@ -2066,6 +2066,63 @@ export async function listOrderInvoices() {
   }));
 }
 
+// Recharge invoices — the REAL GST tax invoices for wallet/POD clients. GST is
+// charged once at wallet top-up (base + GST on top), so each PAID recharge is a
+// tax invoice; per-order wallet debits are ex-GST and are NOT invoices. Mirrors
+// the client-facing wallet invoice (number AI/<FY>/WL<id6>). Shape matches
+// listOrderInvoices so the Invoices page can render it the same way.
+export async function listRechargeInvoices() {
+  const [rcRes, tRes] = await Promise.all([
+    supabase.from("client_recharges").select("*").eq("status", "paid"),
+    supabase.from("tenants").select("id,name,is_test,bill_to_gstin,bill_to_legal_name,bill_to_address,bill_to_state_code,bill_to_state_name,bill_to_gst_rate"),
+  ]);
+  if (rcRes.error) throw rcRes.error;
+  const tmap = Object.fromEntries((tRes.data || []).map(t => [t.id, t]));
+  const rows = [];
+  for (const r of (rcRes.data || [])) {
+    const t = tmap[r.tenant_id];
+    const brand = t?.name || r.tenant_id || "—";
+    if (/test|demo/i.test(brand)) continue; // skip internal test/demo brands
+    const base = Number(r.amount) || 0;
+    const gross = Number(r.gross_amount != null ? r.gross_amount : r.amount) || 0;
+    const gst = +(gross - base).toFixed(2);
+    const when = r.paid_at || r.created_at || new Date().toISOString();
+    const issueDate = String(when).slice(0, 10);
+    const d = new Date(when);
+    const m = d.getMonth(), y = d.getFullYear();
+    const fyStart = m >= 3 ? y : y - 1;
+    const fy = `${fyStart}-${String(fyStart + 1).slice(-2)}`;
+    const shortId = (String(r.id || "").replace(/-/g, "").slice(0, 6).toUpperCase()) || String(Date.now()).slice(-6);
+    const stateCode = t?.bill_to_state_code || "";
+    const intraState = stateCode === "07";
+    const half = +(gst / 2).toFixed(2);
+    rows.push({
+      id: `recharge:${r.id}`,
+      source: "recharge",
+      invoiceNumber: `AI/${fy}/WL${shortId}`,
+      issueDate,
+      dueDate: null,
+      client: brand,
+      label: r.note || `Wallet top-up — ₹${base.toLocaleString("en-IN")}`,
+      subtotal: base,
+      tax: gst,
+      total: gross,
+      paid: gross,
+      note: r.note || "",
+      meta: {
+        client: { name: brand, legalName: t?.bill_to_legal_name || "", gstin: t?.bill_to_gstin || "", address: t?.bill_to_address || "", stateCode, stateName: t?.bill_to_state_name || "" },
+        lines: [{ particulars: "Wallet top-up (prepaid credit)", rate: base, qty: 1, amount: base }],
+        tax: { cgst: intraState ? half : 0, sgst: intraState ? half : 0, igst: intraState ? 0 : gst, rate: Number(t?.bill_to_gst_rate ?? 18), intraState },
+        sacCode: "998912",
+        recharge: r,
+        tenant: t || { id: r.tenant_id, name: brand },
+        isRecharge: true,
+      },
+    });
+  }
+  return rows;
+}
+
 // ═══════════════════════════════════════════════════════════════════
 // PUBLIC CATALOG  ·  /catalog index + /catalog/[slug] PDPs
 // ═══════════════════════════════════════════════════════════════════
