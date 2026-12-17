@@ -6784,6 +6784,23 @@ function AdminWalletRecharges() {
   const sel = { padding: "7px 11px", borderRadius: 8, border: "1px solid var(--border)", background: "var(--bg-input,var(--bg-panel))", color: "var(--text)", fontSize: 13, fontWeight: 600, fontFamily: "inherit" };
   const stColor = (s) => s === "paid" ? "var(--ink-green)" : s === "pending" ? "var(--ink-amber)" : "var(--ink-red,#ef4444)";
 
+  const exportCsv = () => {
+    const esc = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
+    const lines = [["Date", "Brand", "Base", "GST", "Collected", "Status", "Method", "Reference / Link ID", "Paid At", "Note"].join(",")];
+    for (const r of scoped) {
+      const base = Number(r.amount || 0), gross = Number(r.gross_amount || r.amount || 0);
+      lines.push([
+        esc(dt(r.created_at)), esc(nameOf(r.tenant_id)), base, +(gross - base).toFixed(2), gross,
+        esc(r.status || ""), esc(r.payment_method || ""), esc(r.cashfree_link_id || ""), esc(dt(r.paid_at)), esc(r.note || ""),
+      ].join(","));
+    }
+    const blob = new Blob([lines.join("\n")], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `wallet_recharges_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click(); URL.revokeObjectURL(url);
+  };
+
   return (
     <div>
       <PageHeader title="Wallet Recharges" sub="every client wallet top-up · amount · GST · status · payment reference" />
@@ -6818,6 +6835,7 @@ function AdminWalletRecharges() {
           ))}
         </div>
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search brand or reference…" style={{ ...sel, flex: "1 1 200px", fontWeight: 400 }} />
+        <button className="btn-ghost sm" onClick={exportCsv} disabled={!scoped.length}><Download size={13} /> Export CSV</button>
         <button className="btn-ghost sm" onClick={load}><RefreshCw size={13} /> Refresh</button>
       </div>
 
