@@ -585,37 +585,44 @@ async function loadHtml2pdf() {
   }
 }
 
-async function generateInvoicePDF(inv) {
-  // Render to a single canvas and scale it to fit ONE A4 page (height-bound),
-  // so an invoice is always exactly one page — never spills to page 2.
+// Build the single-page A4 invoice as a jsPDF doc (shared by download + host).
+async function buildInvoicePdfDoc(inv) {
   const [h2cMod, jspdfMod] = await Promise.all([import("html2canvas"), import("jspdf")]);
   const html2canvas = h2cMod.default || h2cMod;
   const JsPDF = jspdfMod.jsPDF || jspdfMod.default;
   const container = document.createElement("div");
-  container.style.position = "fixed";
-  container.style.top = "-99999px";
-  container.style.left = "0";
-  container.style.width = "800px";
-  container.style.background = "#fff";
+  container.style.cssText = "position:fixed;top:-99999px;left:0;width:800px;background:#fff;";
   container.innerHTML = renderInvoiceHTML(inv);
   document.body.appendChild(container);
-  const filename = (inv.invoiceNumber || "invoice").replace(/\//g, "-") + ".pdf";
   try {
     const canvas = await html2canvas(container.firstElementChild, { scale: 2, useCORS: true, backgroundColor: "#ffffff" });
     const pdf = new JsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
     const pageW = pdf.internal.pageSize.getWidth();
     const pageH = pdf.internal.pageSize.getHeight();
-    const margin = 8;
-    const maxW = pageW - margin * 2;
-    const maxH = pageH - margin * 2;
+    const margin = 8, maxW = pageW - margin * 2, maxH = pageH - margin * 2;
     let w = maxW, h = (canvas.height / canvas.width) * maxW;
-    if (h > maxH) { h = maxH; w = (canvas.width / canvas.height) * maxH; } // tall invoice → fit to page height
-    const img = canvas.toDataURL("image/jpeg", 0.98);
-    pdf.addImage(img, "JPEG", (pageW - w) / 2, margin, w, h);
-    pdf.save(filename);
+    if (h > maxH) { h = maxH; w = (canvas.width / canvas.height) * maxH; } // fit to page height
+    pdf.addImage(canvas.toDataURL("image/jpeg", 0.98), "JPEG", (pageW - w) / 2, margin, w, h);
+    return pdf;
   } finally {
     document.body.removeChild(container);
   }
+}
+async function generateInvoicePDF(inv) {
+  const pdf = await buildInvoicePdfDoc(inv);
+  pdf.save((inv.invoiceNumber || "invoice").replace(/\//g, "-") + ".pdf");
+}
+// Render the invoice PDF and host it in the public `cc-invoices` bucket so the
+// CC invoices sheet (and anyone) always has a current link. Returns the public
+// URL (deterministic name per invoice number → overwrites on re-edit, so the
+// link stays stable and the content is always the latest). Best-effort.
+async function hostInvoicePDF(inv) {
+  const pdf = await buildInvoicePdfDoc(inv);
+  const blob = pdf.output("blob");
+  const name = (inv.invoiceNumber || `inv-${Date.now()}`).replace(/[^\w.-]+/g, "-") + ".pdf";
+  const { error } = await supabase.storage.from("cc-invoices").upload(name, blob, { upsert: true, contentType: "application/pdf" });
+  if (error) throw error;
+  return supabase.storage.from("cc-invoices").getPublicUrl(name).data.publicUrl;
 }
 
 // Combined export: one PDF with every invoice in a date range, each on its
@@ -6851,6 +6858,10 @@ function InvoicesSection({ data, refresh }) {
         },
       };
       await insertRow("invoices", payload);
+      try {
+        const url = await hostInvoicePDF({ ...payload });
+        await updateRow("invoices", payload.id, { meta: { ...(payload.meta || {}), pdf_url: url } });
+      } catch (e) { console.error("host invoice pdf", e); }
       refresh();
     } catch (e) { alert("Convert failed: " + (e?.message || e)); }
     finally { setConverting(null); }
@@ -6868,6 +6879,11 @@ function InvoicesSection({ data, refresh }) {
       const payload = { ...rest, invoiceNumber, total, paid, id: `inv${Date.now()}` };
       await insertRow("invoices", payload);
       await generateInvoicePDF({ ...payload }); // triggers browser download
+      // Host a current PDF + store its link so the CC invoices sheet has it.
+      try {
+        const url = await hostInvoicePDF({ ...payload });
+        await updateRow("invoices", payload.id, { meta: { ...(payload.meta || {}), pdf_url: url } });
+      } catch (e) { console.error("host invoice pdf", e); }
       refresh(); setShowNew(false);
     } catch (e) { alert("Failed: " + (e?.message || e)); }
     finally { setGenerating(false); }
@@ -6880,6 +6896,11 @@ function InvoicesSection({ data, refresh }) {
       const total = Math.round((Number(inv.subtotal) + Number(inv.tax)) * 100) / 100;
       const { docType, id, ...rest } = inv;
       await updateRow("invoices", id, { ...rest, total });
+      // Regenerate + re-host the PDF so the link always shows the edited figures.
+      try {
+        const url = await hostInvoicePDF({ ...inv, total });
+        await updateRow("invoices", id, { meta: { ...(inv.meta || {}), pdf_url: url } });
+      } catch (e) { console.error("re-host invoice pdf", e); }
       refresh(); setEditInv(null);
     } catch (e) { alert("Update failed: " + (e?.message || e)); }
     finally { setGenerating(false); }
