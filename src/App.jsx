@@ -668,58 +668,109 @@ async function generateInvoicesRangePDF(invoicesList, label, onProgress) {
 // One A4 page per 3 products; each shows the CC catalogue front & back
 // mockup + the quantity needed. Used by the "Repeat SKUs Export" button on
 // Culture Circle order cards — the repeat/already-run SKUs in a lot.
-function repeatSkuPageHTML(items, mockups) {
-  const esc = s => String(s || "").replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  const twoOf = (name) => {
+// Fetch an image URL and re-encode it to a JPEG data URL via an offscreen
+// canvas. Fetching the BYTES (then drawing from a blob/bitmap) means the canvas
+// is never tainted — unlike html2canvas, which re-requests <img> elements and
+// taints the canvas whenever a cached/cross-origin fetch loses its CORS headers,
+// making toDataURL throw and killing the whole export. Any failure here returns
+// null so the caller can draw a placeholder instead of aborting. Cached per URL.
+async function fetchAsJpeg(url, cache) {
+  if (cache.has(url)) return cache.get(url);
+  const p = (async () => {
+    try {
+      const resp = await fetch(url, { mode: "cors", cache: "force-cache" });
+      if (!resp.ok) return null;
+      const blob = await resp.blob();
+      let bw, bh, bmp = null, imgEl = null;
+      if (typeof createImageBitmap === "function") {
+        try { bmp = await createImageBitmap(blob); bw = bmp.width; bh = bmp.height; } catch { bmp = null; }
+      }
+      if (!bmp) {
+        const u = URL.createObjectURL(blob);
+        try {
+          imgEl = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = u; });
+          bw = imgEl.naturalWidth; bh = imgEl.naturalHeight;
+        } finally { URL.revokeObjectURL(u); }
+      }
+      if (!bw || !bh) return null;
+      const maxPx = 760, s = Math.min(1, maxPx / Math.max(bw, bh));
+      const cw = Math.max(1, Math.round(bw * s)), ch = Math.max(1, Math.round(bh * s));
+      const cv = document.createElement("canvas"); cv.width = cw; cv.height = ch;
+      const ctx = cv.getContext("2d"); ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, cw, ch);
+      ctx.drawImage(bmp || imgEl, 0, 0, cw, ch);
+      if (bmp && bmp.close) bmp.close();
+      return { data: cv.toDataURL("image/jpeg", 0.85), w: cw, h: ch };
+    } catch { return null; }
+  })();
+  cache.set(url, p);
+  return p;
+}
+
+// Repeat / New SKUs PDF — built natively with jsPDF (no html2canvas). 3 products
+// per A4 page, front + back mockup each, with the quantity. Images are fetched
+// and decoded up front (bounded concurrency); a product whose mockup can't be
+// fetched gets a "no mockup" placeholder rather than failing the download.
+async function exportRepeatSkusPDF(order, items, mockups, kind = "Repeat") {
+  if (!items.length) { alert("No SKUs to export in this order."); return; }
+  const pick = (name) => {
     const a = (mockups[name] || []).filter(u => u && !/\.avif$/i.test(u));
     return [a[0] || null, a[1] || null];
   };
-  const cell = (url, label) => url
-    ? `<div style="flex:1;display:flex;align-items:center;justify-content:center;background:#f8fafc;border:1px solid #f1f5f9;border-radius:8px;position:relative;padding:6px;min-height:0;overflow:hidden"><img crossorigin="anonymous" src="${url}" style="max-height:100%;max-width:100%;object-fit:contain"/><div style="position:absolute;bottom:5px;left:8px;font-size:9px;font-weight:700;color:#64748b;background:#fff;border:1px solid #e2e8f0;border-radius:4px;padding:1px 6px">${label}</div></div>`
-    : `<div style="flex:1;display:flex;align-items:center;justify-content:center;background:#f8fafc;border:1px solid #f1f5f9;border-radius:8px"><span style="color:#94a3b8;font-size:11px">no ${label.toLowerCase()} mockup</span></div>`;
-  const blocks = items.map(it => {
-    const [f, b] = twoOf(it.product);
-    return `<div style="height:326px;border:1px solid #e2e8f0;border-radius:10px;padding:8px 12px;display:flex;flex-direction:column;overflow:hidden">
-      <div style="display:flex;align-items:center;gap:8px;border-bottom:1px solid #eef2f7;padding-bottom:6px">
-        <div style="flex:1;font-size:13.5px;font-weight:700;line-height:1.25">${esc(it.product)}</div>
-        <div style="flex:0 0 auto;font-size:12px;font-weight:700;color:#0369a1;background:#e0f2fe;border:1px solid #7dd3fc;border-radius:999px;padding:5px 12px;white-space:nowrap">QTY&nbsp;<b style="font-size:15px">${it.pcs}</b></div>
-      </div>
-      <div style="flex:1;display:flex;gap:12px;margin-top:8px;min-height:0">${cell(f, "Front")}${cell(b, "Back")}</div>
-    </div>`;
-  }).join("");
-  return `<div style="width:760px;height:1075px;padding:34px 38px;display:flex;flex-direction:column;gap:14px;box-sizing:border-box;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;background:#fff">${blocks}</div>`;
-}
-
-async function exportRepeatSkusPDF(order, items, mockups, kind = "Repeat") {
-  if (!items.length) { alert("No SKUs to export in this order."); return; }
-  // Preload every mockup (crossOrigin) so html2canvas captures them.
+  const cache = new Map();
   const urls = [];
-  for (const it of items) {
-    const a = (mockups[it.product] || []).filter(u => u && !/\.avif$/i.test(u));
-    if (a[0]) urls.push(a[0]); if (a[1]) urls.push(a[1]);
+  for (const it of items) { const [f, b] = pick(it.product); if (f) urls.push(f); if (b) urls.push(b); }
+  const uniq = [...new Set(urls)];
+  const CONC = 8;
+  for (let i = 0; i < uniq.length; i += CONC) {
+    await Promise.all(uniq.slice(i, i + CONC).map(u => fetchAsJpeg(u, cache)));
   }
-  await Promise.all(urls.map(u => new Promise(res => { const i = new Image(); i.crossOrigin = "anonymous"; i.onload = i.onerror = () => res(); i.src = u; })));
-  const [h2cMod, jspdfMod] = await Promise.all([import("html2canvas"), import("jspdf")]);
-  const html2canvas = h2cMod.default || h2cMod;
+  const jspdfMod = await import("jspdf");
   const JsPDF = jspdfMod.jsPDF || jspdfMod.default;
   const pdf = new JsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
-  const pageW = pdf.internal.pageSize.getWidth(), pageH = pdf.internal.pageSize.getHeight();
-  const margin = 8, maxW = pageW - margin * 2, maxH = pageH - margin * 2;
-  const chunks = [];
-  for (let i = 0; i < items.length; i += 3) chunks.push(items.slice(i, i + 3));
-  for (let c = 0; c < chunks.length; c++) {
-    const host = document.createElement("div");
-    host.style.cssText = "position:fixed;top:-99999px;left:0;background:#fff;";
-    host.innerHTML = repeatSkuPageHTML(chunks[c], mockups);
-    document.body.appendChild(host);
-    try {
-      const canvas = await html2canvas(host.firstElementChild, { scale: 2, useCORS: true, backgroundColor: "#ffffff" });
-      const img = canvas.toDataURL("image/jpeg", 0.9);
-      let w = maxW, h = (canvas.height / canvas.width) * maxW;
-      if (h > maxH) { h = maxH; w = (canvas.width / canvas.height) * maxH; }
-      if (c > 0) pdf.addPage();
-      pdf.addImage(img, "JPEG", (pageW - w) / 2, margin, w, h);
-    } finally { document.body.removeChild(host); }
+  const pageW = 210, pageH = 297, margin = 8, gap = 5.5;
+  const cardH = (pageH - margin * 2 - gap * 2) / 3; // 3 cards per page
+  const drawBox = async (name, slot, x, y, bw, bh, label) => {
+    pdf.setDrawColor(226, 232, 240); pdf.setFillColor(248, 250, 252);
+    pdf.roundedRect(x, y, bw, bh, 2, 2, "FD");
+    const url = pick(name)[slot];
+    const im = url ? await fetchAsJpeg(url, cache) : null;
+    if (im) {
+      const sc = Math.min((bw - 6) / im.w, (bh - 10) / im.h);
+      const iw = im.w * sc, ih = im.h * sc;
+      try { pdf.addImage(im.data, "JPEG", x + (bw - iw) / 2, y + 2 + (bh - 10 - ih) / 2, iw, ih); } catch { /* skip */ }
+    } else {
+      pdf.setFontSize(8); pdf.setTextColor(148, 163, 184);
+      pdf.text(`no ${label.toLowerCase()} mockup`, x + bw / 2, y + bh / 2, { align: "center" });
+    }
+    pdf.setFontSize(7); pdf.setTextColor(100, 116, 139);
+    pdf.text(label, x + 3, y + bh - 3);
+  };
+  for (let i = 0; i < items.length; i++) {
+    const slotIdx = i % 3;
+    if (i > 0 && slotIdx === 0) pdf.addPage();
+    const it = items[i];
+    const top = margin + slotIdx * (cardH + gap);
+    pdf.setDrawColor(226, 232, 240);
+    pdf.roundedRect(margin, top, pageW - margin * 2, cardH, 2.5, 2.5, "S");
+    pdf.setTextColor(15, 23, 42); pdf.setFont("helvetica", "bold"); pdf.setFontSize(11);
+    const qty = `QTY ${it.pcs}`;
+    pdf.setFontSize(10); const qtyW = pdf.getTextWidth(qty) + 2;
+    pdf.setFontSize(11);
+    const nameMaxW = pageW - margin * 2 - 12 - qtyW;
+    let nm = String(it.product || "");
+    if (pdf.getTextWidth(nm) > nameMaxW) {
+      while (nm.length > 4 && pdf.getTextWidth(nm + "…") > nameMaxW) nm = nm.slice(0, -1);
+      nm = nm.replace(/\s+\S*$/, "").trimEnd() + "…";
+    }
+    pdf.text(nm, margin + 4, top + 7);
+    pdf.setFontSize(10); pdf.setTextColor(3, 105, 161);
+    pdf.text(qty, pageW - margin - 4, top + 7, { align: "right" });
+    pdf.setFont("helvetica", "normal");
+    pdf.setDrawColor(238, 242, 247); pdf.line(margin + 3, top + 10, pageW - margin - 3, top + 10);
+    const boxY = top + 12.5, boxH = cardH - 15;
+    const innerW = pageW - margin * 2 - 8, boxGap = 5, boxW = (innerW - boxGap) / 2;
+    await drawBox(it.product, 0, margin + 4, boxY, boxW, boxH, "FRONT");
+    await drawBox(it.product, 1, margin + 4 + boxW + boxGap, boxY, boxW, boxH, "BACK");
   }
   pdf.save(`${kind}_SKUs_${order.id}.pdf`.replace(/[^\w.-]+/g, "_"));
 }
@@ -4023,6 +4074,12 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
   const [mockups, setMockups] = useState({});
   const [lightbox, setLightbox] = useState(null); // { title, images:[url], index }
   const [showLog, setShowLog] = useState(false);   // per-order "log production" modal
+  const [exporting, setExporting] = useState("");   // "" | "repeat" | "new" — disables buttons + shows progress
+  const runExport = async (which, fn) => {
+    if (exporting) return;
+    setExporting(which);
+    try { await fn(); } finally { setExporting(""); }
+  };
   const isCC = order.client === "Culture Circle";
 
   // Resolve mockups for Culture Circle products the first time the card opens.
@@ -4120,10 +4177,10 @@ function OrderCard({ order, onDone, onDelete, onLog, onDtf, isAdmin, onTogglePod
             )}
             <button className="btn-ghost sm" onClick={() => exportPrintedCSV(order)} title="Download printed pieces (rows = product, columns = size)">EXPORT</button>
             {isCC && onRepeatExport && (
-              <button className="btn-ghost sm" onClick={onRepeatExport} title="Download a PDF of the repeat / already-run SKUs in this order — front & back mockups + quantity (new SKUs excluded)">REPEAT SKUS EXPORT</button>
+              <button className="btn-ghost sm" disabled={!!exporting} onClick={() => runExport("repeat", onRepeatExport)} title="Download a PDF of the repeat / already-run SKUs in this order — front & back mockups + quantity (new SKUs excluded)">{exporting === "repeat" ? "GENERATING…" : "REPEAT SKUS EXPORT"}</button>
             )}
             {isCC && onNewExport && (
-              <button className="btn-ghost sm" onClick={onNewExport} title="Download a PDF of the new / first-time SKUs in this order — front & back mockups + quantity (repeat SKUs excluded)">NEW PRINTS EXPORT</button>
+              <button className="btn-ghost sm" disabled={!!exporting} onClick={() => runExport("new", onNewExport)} title="Download a PDF of the new / first-time SKUs in this order — front & back mockups + quantity (repeat SKUs excluded)">{exporting === "new" ? "GENERATING…" : "NEW PRINTS EXPORT"}</button>
             )}
             {onLog && !done && order.status !== "completed" && <button className="btn-ghost sm" onClick={() => setShowLog(true)} title="Record how many pieces you printed for this order — by product & size">LOG PRODUCTION</button>}
             {!done && order.status !== "completed" && <button className="btn-ghost sm" onClick={onDone}>MARK DONE</button>}
