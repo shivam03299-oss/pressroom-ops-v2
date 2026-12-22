@@ -18865,7 +18865,9 @@ html, body {
   margin-top: 3px;
 }
 
-.nav { padding: 10px 8px; flex: 1; }
+.nav { padding: 10px 8px; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.nav::-webkit-scrollbar { width: 6px; }
+.nav::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
 .nav-item {
   width: 100%;
   display: flex;
