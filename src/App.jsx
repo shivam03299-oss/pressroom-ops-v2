@@ -16181,6 +16181,120 @@ function fireDeskAlert(ev) {
   } catch { /* notification quotas etc. — never blow up the dashboard */ }
 }
 // ═══════════════════════════════════════════════════════════════════
+// PICK FROM RACK — a packer takes each piece of a paid 2-hour order off a
+// Hashway rack (R01–R21). hashway_2hr_pick_order() lowers that rack's count
+// and records the pick; UNDO puts it back on the same rack. The storefront
+// stock was already lowered when the order was paid, so racks and site stay
+// in step.
+function h2hrItemSize(it) { return String(it?.size || it?.variant || "").trim(); }
+function h2hrItemQty(it) { return Number(it?.qty ?? it?.quantity ?? 1) || 0; }
+
+function PickFromRackModal({ order, picks, rackStock, rackLbl, onClose, onChanged, onMarkPacked }) {
+  const items = Array.isArray(order.items) ? order.items : [];
+  const lines = useMemo(() => items.map((it, idx) => {
+    const size = h2hrItemSize(it);
+    const got = picks.filter(p => p.item_idx === idx).reduce((a, p) => a + p.qty, 0);
+    const need = Math.max(0, h2hrItemQty(it) - got);
+    const options = rackStock
+      .filter(r => r.sku === it.sku && r.size === size && r.qty > 0 && isHashwayRack(r.rack_id))
+      .sort((a, b) => b.qty - a.qty || a.rack_id - b.rack_id);
+    return { it, idx, size, got, need, options };
+  }), [items, picks, rackStock]);
+
+  const [choice, setChoice] = useState({});   // idx -> { rack_id, qty }
+  useEffect(() => {
+    setChoice(prev => {
+      const next = {};
+      for (const l of lines) {
+        if (!l.need || !l.options.length) continue;
+        const keep = prev[l.idx] && l.options.find(o => o.rack_id === Number(prev[l.idx].rack_id));
+        const opt = keep || l.options[0];
+        next[l.idx] = { rack_id: opt.rack_id, qty: Math.min(l.need, opt.qty) };
+      }
+      return next;
+    });
+  }, [lines]);
+
+  const [markPacked, setMarkPacked] = useState(order.status === "paid");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+
+  const toPick = Object.entries(choice).filter(([, c]) => c && c.qty > 0)
+    .map(([idx, c]) => ({ item_idx: Number(idx), rack_id: Number(c.rack_id), qty: Number(c.qty) }));
+  const totalNeed = lines.reduce((a, l) => a + l.need, 0);
+  const pickingAll = toPick.reduce((a, p) => a + p.qty, 0) >= totalNeed && totalNeed > 0;
+
+  const confirmPick = async () => {
+    setBusy(true); setErr(null);
+    const { error } = await supabase.rpc("hashway_2hr_pick_order", { p_order: order.id, p_picks: toPick });
+    if (error) { setBusy(false); setErr(error.message.replace(/^(RACK_SHORT|OVERPICK):\s*/, "")); onChanged(); return; }
+    await onChanged();
+    setBusy(false);
+    if (markPacked && pickingAll && order.status === "paid") { onMarkPacked(order.id); onClose(); }
+  };
+  const undo = async (pickId) => {
+    if (!confirm(pickId ? "Put this piece back on its rack?" : "Put every picked piece of this order back on its rack?")) return;
+    setBusy(true); setErr(null);
+    const { error } = await supabase.rpc("hashway_2hr_unpick_order", { p_order: order.id, p_pick_id: pickId || null });
+    if (error) setErr(error.message);
+    await onChanged();
+    setBusy(false);
+  };
+
+  return (
+    <Modal title={`Pick from rack · ${order.order_number || ""}`} onClose={onClose} wide>
+      <div className="pk-modal">
+        <div className="pk-sub">{order.customer_name} · {items.length} item{items.length === 1 ? "" : "s"} · take each piece from the rack shown, then press PICK. The rack count goes down automatically.</div>
+        {lines.map(l => (
+          <div className={`pk-line${l.need === 0 ? " pk-line--done" : ""}`} key={l.idx}>
+            <div className="pk-item">
+              <div className="pk-name">{l.it.name || l.it.sku}</div>
+              <div className="pk-meta">SIZE <b>{l.size || "?"}</b> · qty {h2hrItemQty(l.it)}{l.got ? ` · picked ${l.got}` : ""}</div>
+              {picks.filter(p => p.item_idx === l.idx).map(p => (
+                <div className="pk-done" key={p.id}>
+                  ✓ {rackLbl[p.rack_id] || `R${p.rack_id}`} × {p.qty} · {p.picked_by_name || "—"} · {h2hrAgo(p.picked_at)}
+                  <button className="pk-undo" onClick={() => undo(p.id)} disabled={busy}>UNDO</button>
+                </div>
+              ))}
+            </div>
+            <div className="pk-act">
+              {l.need === 0 ? <span className="pk-ok"><Check size={13}/> DONE</span>
+                : !l.options.length ? <span className="pk-none">not on any rack — count it into a rack on 2hr · Inventory first</span>
+                : (
+                  <>
+                    <label className="mono-label">RACK
+                      <select value={choice[l.idx]?.rack_id ?? ""} disabled={busy}
+                        onChange={e => { const opt = l.options.find(o => o.rack_id === Number(e.target.value));
+                          setChoice(c => ({ ...c, [l.idx]: { rack_id: Number(e.target.value), qty: Math.min(l.need, opt?.qty || 0) } })); }}>
+                        {l.options.map(o => <option key={o.rack_id} value={o.rack_id}>{rackLbl[o.rack_id] || `R${o.rack_id}`} · {o.qty} on rack</option>)}
+                      </select>
+                    </label>
+                    <label className="mono-label">QTY
+                      <input type="number" min={0} value={choice[l.idx]?.qty ?? 0} disabled={busy} style={{ width: 64 }}
+                        onChange={e => { const v = Math.max(0, parseInt(e.target.value, 10) || 0);
+                          setChoice(c => ({ ...c, [l.idx]: { ...c[l.idx], qty: v } })); }} />
+                    </label>
+                  </>
+                )}
+            </div>
+          </div>
+        ))}
+        {err && <div className="fac-err-line"><AlertTriangle size={12}/> {err}</div>}
+        <div className="pk-foot">
+          {order.status === "paid" && totalNeed > 0 && (
+            <label className="pk-check"><input type="checkbox" checked={markPacked} onChange={e => setMarkPacked(e.target.checked)} /> mark PACKED once everything is picked</label>
+          )}
+          <div style={{ flex: 1 }} />
+          {picks.length > 0 && <button className="btn-ghost" onClick={() => undo(null)} disabled={busy}>UNDO ALL PICKS</button>}
+          {totalNeed > 0
+            ? <button className="btn-primary" onClick={confirmPick} disabled={busy || toPick.length === 0}>{busy ? "…" : `PICK ${toPick.reduce((a, p) => a + p.qty, 0)} PC${toPick.reduce((a, p) => a + p.qty, 0) === 1 ? "" : "S"}`}</button>
+            : <button className="btn-primary" onClick={onClose}>CLOSE</button>}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function Hashway2Hour({ profile, isAdmin }) {
   const [allOrders, setAllOrders] = useState([]);
   const [filter, setFilter] = useState("paid");
@@ -16193,6 +16307,22 @@ function Hashway2Hour({ profile, isAdmin }) {
   );
   const prevOrdersRef = useRef(null);
   const firstLoadRef = useRef(true);
+  // Rack picking: where each paid order's pieces were taken from.
+  const [picks, setPicks] = useState([]);           // open (not returned) picks
+  const [pRackStock, setPRackStock] = useState([]); // Hashway racks only
+  const [pRacks, setPRacks] = useState([]);
+  const [pickFor, setPickFor] = useState(null);     // order being picked
+
+  const loadPickData = useCallback(async () => {
+    const [a, b, c] = await Promise.all([
+      supabase.from("hashway_2hr_order_picks").select("id,order_id,item_idx,sku,size,rack_id,qty,picked_by_name,picked_at").is("returned_at", null).order("id").limit(3000),
+      supabase.from("hashway_2hr_rack_stock").select("rack_id,sku,size,qty").lte("rack_id", H2HR_LAST_HASHWAY_RACK).limit(5000),
+      supabase.from("hashway_2hr_racks").select("id,label").order("id"),
+    ]);
+    if (!a.error) setPicks(a.data || []);
+    if (!b.error) setPRackStock(b.data || []);
+    if (!c.error) setPRacks(c.data || []);
+  }, []);
 
   // Both read + write go through /api/hashway-2hr-orders (service-role
   // proxy with a Hashway-team auth check). This way any worker linked
@@ -16217,15 +16347,31 @@ function Hashway2Hour({ profile, isAdmin }) {
     try {
       const j = await callOrdersApi({ action: "list" });
       setAllOrders(j.data || []);
+      loadPickData();
     } catch (e) {
       setErr(e.message);
     } finally {
       setLoading(false);
     }
-  }, [callOrdersApi]);
+  }, [callOrdersApi, loadPickData]);
 
   useEffect(() => { load(); }, [load]);
   useMinutePoll(load);
+
+  const picksByOrder = useMemo(() => {
+    const m = {};
+    for (const pk of picks) (m[pk.order_id] ||= []).push(pk);
+    return m;
+  }, [picks]);
+  const rackLbl = useMemo(() => Object.fromEntries(pRacks.map(r => [r.id, r.label])), [pRacks]);
+  // pick state of an order: { need, got, done }
+  const pickState = useCallback((o) => {
+    const items = Array.isArray(o.items) ? o.items : [];
+    const ps = picksByOrder[o.id] || [];
+    const need = items.reduce((a, it) => a + h2hrItemQty(it), 0);
+    const got = ps.reduce((a, p) => a + p.qty, 0);
+    return { need, got, done: need > 0 && got >= need };
+  }, [picksByOrder]);
 
   // Soft polling — replaces the realtime sub (realtime respects RLS and
   // would only fire for users whose policies cover the rows; the proxy
@@ -16274,7 +16420,10 @@ function Hashway2Hour({ profile, isAdmin }) {
     setNotifPerm(p);
   };
 
-  const updateStatus = async (id, status) => {
+  const updateStatus = async (id, status, pickedJustNow = false) => {
+    const o = allOrders.find(x => x.id === id);
+    if (!pickedJustNow && o && status === "packed" && o.status === "paid" && !pickState(o).done &&
+        !confirm(`${o.order_number || "This order"} hasn't been picked from a rack yet.\n\nMark PACKED anyway? (rack counts won't go down)`)) return;
     setUpdating(id);
     try {
       await callOrdersApi({ action: "update_status", orderId: id, status });
@@ -16358,6 +16507,18 @@ function Hashway2Hour({ profile, isAdmin }) {
         </div>
       </div>
 
+      {pickFor && (
+        <PickFromRackModal
+          order={allOrders.find(x => x.id === pickFor.id) || pickFor}
+          picks={picksByOrder[pickFor.id] || []}
+          rackStock={pRackStock}
+          rackLbl={rackLbl}
+          onClose={() => setPickFor(null)}
+          onChanged={loadPickData}
+          onMarkPacked={(id) => updateStatus(id, "packed", true)}
+        />
+      )}
+
       <section className="panel" style={{marginTop: 14}}>
         <div className="panel-head">
           <div>
@@ -16388,6 +16549,15 @@ function Hashway2Hour({ profile, isAdmin }) {
                   {o.order_number && <span className="hw-order-num">{o.order_number}</span>}
                   {o.shopify_order_name && <span className="hw-order-num" title="Mirrored to Shopify">Shopify {o.shopify_order_name}</span>}
                   <span className="hw-time">{placed}</span>
+                  {["paid", "packed", "out_for_delivery", "delivered"].includes(o.status) && (() => {
+                    const st = pickState(o);
+                    const where = [...new Set((picksByOrder[o.id] || []).map(p => rackLbl[p.rack_id] || `R${p.rack_id}`))].join(" · ");
+                    if (st.done) return <button className="hw-pick hw-pick--done" onClick={e => { e.stopPropagation(); setPickFor(o); }} title="Picked — tap to view / undo">✓ PICKED {where}</button>;
+                    if (o.status !== "paid" && o.status !== "packed") return null;
+                    return <button className="hw-pick" onClick={e => { e.stopPropagation(); setPickFor(o); }}>
+                      <MapPin size={11}/> {st.got ? `PICK ${st.got}/${st.need}` : "PICK FROM RACK"}
+                    </button>;
+                  })()}
                 </div>
                 <div className="hw-order__cust">
                   <strong>{o.customer_name}</strong>
@@ -16435,7 +16605,10 @@ function Hashway2Hour({ profile, isAdmin }) {
                               ? <span className="hw-size-chip">SIZE {String(size).toUpperCase()}</span>
                               : <span className="hw-size-chip hw-size-chip--missing" title="Express checkout didn't capture size — fix upstream writer">SIZE ?</span>}
                           </span>
-                          <span className="mono">× {it.qty}</span>
+                          <span className="mono">× {it.qty}
+                            {(picksByOrder[o.id] || []).filter(p => p.item_idx === idx).map(p =>
+                              <span key={p.id} className="hw-rack-chip" title={`picked by ${p.picked_by_name || "—"}`}>✓ {rackLbl[p.rack_id] || `R${p.rack_id}`}×{p.qty}</span>)}
+                          </span>
                           <span className="mono">₹{(((it.price_paise || 0) * (it.qty || 0)) / 100).toFixed(0)}</span>
                         </div>
                       );
@@ -16845,6 +17018,11 @@ const CLIENT_PRODUCTS_CSS = `
 // ═══════════════════════════════════════════════════════════════════
 const H2HR_LOW_STOCK_UNITS = 8;
 
+// Warehouse rack split (per Shivam, 2026-12-22): R01–R21 hold Hashway / 2-hour
+// stock; R22–R31 are Aviva's own inventory and never take 2-hour products.
+const H2HR_LAST_HASHWAY_RACK = 21;
+const isHashwayRack = (id) => Number(id) >= 1 && Number(id) <= H2HR_LAST_HASHWAY_RACK;
+
 // Canonical apparel size columns for the stock table. Products whose sizes
 // are all in this set align to these columns (missing size = blank cell);
 // anything else (e.g. denim waist 28–38) falls back to in-cell labels.
@@ -16922,6 +17100,8 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
   // ── Rack maps ─────────────────────────────────────────────────────
   // racked[sku][size] = units across all racks; locs[sku] = [{rack,label,qty}]
   const rackLabel = useMemo(() => Object.fromEntries(racks.map(r => [r.id, r.label])), [racks]);
+  const hwRacks = useMemo(() => racks.filter(r => isHashwayRack(r.id)), [racks]);
+  const avivaRacks = useMemo(() => racks.filter(r => !isHashwayRack(r.id)), [racks]);
   const { racked, locs } = useMemo(() => {
     const racked = {}, locMap = {};
     for (const rs of rackStock) {
@@ -17010,7 +17190,7 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
         <div className="ds-card"><div className="ds-label">TOTAL UNITS</div><div className="ds-val">{loading ? "—" : stats.units}<span>in stock</span></div><div className="ds-sub">across all sizes</div></div>
         <div className="ds-card"><div className="ds-label">LOW STOCK</div><div className="ds-val">{loading ? "—" : stats.low}<span>products</span></div><div className="ds-sub">{`< ${H2HR_LOW_STOCK_UNITS} units total`}</div></div>
         <div className="ds-card"><div className="ds-label">OUT OF STOCK</div><div className="ds-val">{loading ? "—" : stats.out}<span>products</span></div><div className="ds-sub">0 units · shown sold out</div></div>
-        <div className="ds-card"><div className="ds-label">IN RACKS</div><div className="ds-val">{loading ? "—" : rackStats.rackedUnits}<span>units</span></div><div className="ds-sub">{rackStats.used} of {racks.length || 31} racks in use</div></div>
+        <div className="ds-card"><div className="ds-label">IN RACKS</div><div className="ds-val">{loading ? "—" : rackStats.rackedUnits}<span>units</span></div><div className="ds-sub">{rackStats.used} of {hwRacks.length || H2HR_LAST_HASHWAY_RACK} Hashway racks in use</div></div>
         <div className="ds-card"><div className="ds-label">NOT IN A RACK</div><div className="ds-val" style={rackStats.unracked ? { color: "var(--ink-amber)" } : undefined}>{loading ? "—" : rackStats.unracked}<span>units</span></div><div className="ds-sub">{rackStats.over ? `site < racks by ${rackStats.over} · recount` : "site stock not yet placed in a rack"}</div></div>
       </div>
 
@@ -17040,11 +17220,11 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
           <input value={q} onChange={e => setQ(e.target.value)} placeholder={view === "racks" ? "find a product in the racks…" : "name / sku / type…"} />
         </label>
         <div className="filter-summary"><span>{view === "racks"
-          ? (matchSkus ? `${racks.filter(r => rackStock.some(rs => rs.rack_id === r.id && matchSkus.has(rs.sku))).length} racks have it` : `${racks.length} racks`)
+          ? (matchSkus ? `${hwRacks.filter(r => rackStock.some(rs => rs.rack_id === r.id && matchSkus.has(rs.sku))).length} racks have it` : `${hwRacks.length} Hashway racks`)
           : `${filtered.length} products`}</span></div>
       </div>
 
-      {openRack != null && racks.find(r => r.id === openRack) && (
+      {openRack != null && isHashwayRack(openRack) && racks.find(r => r.id === openRack) && (
         <RackEditModal
           rack={racks.find(r => r.id === openRack)}
           stock={rackStock.filter(rs => rs.rack_id === openRack)}
@@ -17057,11 +17237,11 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
 
       {view === "racks" && (
         <section className="panel">
-          <div className="panel-head"><div><h2>WAREHOUSE RACKS · {racks.length}</h2><div className="panel-sub">tap a rack to see what's on it · warehouse team updates the count per size</div></div></div>
+          <div className="panel-head"><div><h2>HASHWAY · 2-HOUR RACKS · R01–R{String(H2HR_LAST_HASHWAY_RACK).padStart(2, "0")}</h2><div className="panel-sub">tap a rack to see what's on it · warehouse team updates the count per size</div></div></div>
           {loading && <div className="empty" style={{ padding: 32 }}>Loading racks…</div>}
           {!loading && (
             <div className="rk-grid">
-              {racks.map(r => {
+              {hwRacks.map(r => {
                 const items = rackStock.filter(rs => rs.rack_id === r.id);
                 const units = items.reduce((a, b) => a + b.qty, 0);
                 const skus = [...new Set(items.map(i => i.sku))];
@@ -17094,6 +17274,21 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
               })}
             </div>
           )}
+        </section>
+      )}
+
+      {view === "racks" && avivaRacks.length > 0 && (
+        <section className="panel">
+          <div className="panel-head"><div><h2>AVIVA INVENTORY · R{String(avivaRacks[0].id).padStart(2, "0")}–R{String(avivaRacks[avivaRacks.length - 1].id).padStart(2, "0")}</h2><div className="panel-sub">Aviva's own stock — not part of the 2-hour storefront · 2-hour products can't be placed here</div></div></div>
+          <div className="rk-grid">
+            {avivaRacks.map(r => (
+              <div key={r.id} className="rk-tile rk-aviva" title="Aviva rack — reserved for Aviva inventory">
+                <div className="rk-top"><span className="rk-label">{r.label}</span><span className="rk-owner">AVIVA</span></div>
+                {r.note && <div className="rk-note">{r.note}</div>}
+                <div className="rk-foot">reserved for Aviva stock</div>
+              </div>
+            ))}
+          </div>
         </section>
       )}
 
@@ -17598,6 +17793,9 @@ const H2HR_FACTORY_CSS = `
 .rk-emptytxt { font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em; color: var(--text-dim); }
 .rk-foot { font-family: var(--font-mono); font-size: 10px; color: var(--text-dim); margin-top: auto; }
 .rk-hitline { color: var(--ink-accent); }
+.rk-aviva { cursor: default; background: var(--bg-input); border-style: dashed; min-height: 84px; }
+.rk-aviva:hover { border-color: var(--border); box-shadow: none; }
+.rk-owner { font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: .12em; color: var(--text-dim); padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; }
 
 .modal:has(.rk-modal) { width: min(1000px, 96vw); }
 .rk-modal { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px 18px; }
@@ -21628,7 +21826,27 @@ html, body { -webkit-tap-highlight-color: transparent; }
   user-select: none;
 }
 .hw-order__head:hover { background: rgba(0,0,0,0.025); }
-.hw-order__status-col { display: flex; flex-direction: column; gap: 4px; }
+.hw-order__status-col { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.hw-pick { display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: .06em; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--ink-amber); color: var(--ink-amber); background: transparent; cursor: pointer; }
+.hw-pick:hover { background: color-mix(in srgb, var(--ink-amber) 10%, transparent); }
+.hw-pick--done { border-color: color-mix(in srgb, var(--ink-green) 50%, var(--border)); color: var(--ink-green); }
+.hw-rack-chip { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 5px; font-size: 10px; font-weight: 700; color: var(--ink-green); border: 1px solid color-mix(in srgb, var(--ink-green) 40%, var(--border)); }
+.modal:has(.pk-modal) { width: min(820px, 96vw); }
+.pk-modal { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px 18px; }
+.pk-sub { font-size: 12px; color: var(--text-muted); line-height: 1.45; }
+.pk-line { display: flex; gap: 14px; justify-content: space-between; align-items: center; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid var(--ink-amber); border-radius: 10px; background: var(--bg-elevated); flex-wrap: wrap; }
+.pk-line--done { border-left-color: var(--ink-green); }
+.pk-item { min-width: 0; flex: 1; }
+.pk-name { font-weight: 650; font-size: 13px; }
+.pk-meta { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+.pk-done { font-family: var(--font-mono); font-size: 11px; color: var(--ink-green); margin-top: 4px; display: flex; align-items: center; gap: 8px; }
+.pk-undo { font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--border); background: transparent; color: var(--text-muted); cursor: pointer; }
+.pk-act { display: flex; gap: 8px; align-items: flex-end; }
+.pk-act select { min-width: 150px; }
+.pk-ok { display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; color: var(--ink-green); }
+.pk-none { font-size: 11.5px; color: var(--ink-red); max-width: 260px; }
+.pk-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.pk-check { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; color: var(--text-muted); }
 .hw-order__cust { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
 .hw-order__cust strong { color: var(--ink); }
 .hw-order__cust span { color: var(--text-dim); font-size: 11px; font-family: var(--font-mono); }
