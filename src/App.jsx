@@ -17599,7 +17599,9 @@ const H2HR_FACTORY_CSS = `
 .rk-foot { font-family: var(--font-mono); font-size: 10px; color: var(--text-dim); margin-top: auto; }
 .rk-hitline { color: var(--ink-accent); }
 
-.rk-modal { display: flex; flex-direction: column; gap: 10px; min-width: min(860px, 90vw); }
+.modal:has(.rk-modal) { width: min(1000px, 96vw); }
+.rk-modal { display: flex; flex-direction: column; gap: 10px; padding: 14px 18px 18px; }
+.rk-modal .mono-label input { height: 34px; }
 .rk-meta { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .rk-meta input { width: 100%; }
 .rk-hint { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; padding: 8px 10px; background: var(--bg-input); border-radius: 8px; }
@@ -17615,7 +17617,7 @@ const H2HR_FACTORY_CSS = `
 @media (max-width: 760px) {
   .rk-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; padding: 8px; }
   .rk-row { grid-template-columns: 1fr; }
-  .rk-modal { min-width: 0; }
+  .rk-modal { padding: 12px; }
 }
 .fac-log { display: flex; flex-direction: column; }
 .fac-log-row { display: grid; grid-template-columns: 130px 120px 1fr 90px; gap: 10px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--border-dim, var(--border)); font-size: 12px; }
