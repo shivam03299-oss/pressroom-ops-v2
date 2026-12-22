@@ -1930,6 +1930,21 @@ function Dashboard({ data, goto, isAdmin, range, update, refresh }) {
     return { present };
   }, [data, t]);
 
+  // Culture Circle production since the current engagement start (19 Nov 2026):
+  // pieces ORDERED (sum of sizes), PRINTED (sum of printed), PENDING (ordered − printed).
+  const ccProd = useMemo(() => {
+    const SINCE = "2026-11-19";
+    const sum = (obj) => Object.values(obj || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+    let ordered = 0, printed = 0, orders = 0;
+    for (const o of (data.orders || [])) {
+      const isCC = o.client === "Culture Circle" || String(o.id).startsWith("ORD-CU");
+      if (!isCC || (o.date || "") < SINCE) continue;
+      orders++;
+      for (const it of (o.items || [])) { ordered += sum(it.sizes); printed += sum(it.printed); }
+    }
+    return { ordered, printed, pending: Math.max(0, ordered - printed), orders };
+  }, [data.orders]);
+
   // Live data streams the dashboard cares about:
   //   - label_batches / wallet_debits / client_recharges → client-label flow
   //   - enquiries → inbound leads
@@ -1940,22 +1955,25 @@ function Dashboard({ data, goto, isAdmin, range, update, refresh }) {
   const [enquiries,   setEnquiries]   = useState([]);
   const [twoHrOrders, setTwoHrOrders] = useState([]);
   const [tenantList,  setTenantList]  = useState([]);
+  const [printedToday, setPrintedToday] = useState(0);   // DTF pieces logged today (floor-wide)
   const refreshLabelData = useCallback(async () => {
     try {
-      const [b, d, c, en, h2, tn] = await Promise.all([
+      const [b, d, c, en, h2, tn, pl] = await Promise.all([
         supabase.from("label_batches").select("id,tenant_id,status,label_count,unit_count,created_at,batch_date,order_code,shipments"),
         supabase.from("wallet_debits").select("tenant_id,amount,created_at"),
         supabase.from("client_recharges").select("tenant_id,amount,status,paid_at,created_at"),
         supabase.from("enquiries").select("id,name,phone,brand_name,monthly_volume,source,status,contacted_at,created_at,service_type").order("created_at", { ascending: false }).limit(200),
         supabase.from("hashway_2hr_orders").select("id,status,total_paise,customer_name,customer_phone,pincode,created_at,paid_at").order("created_at", { ascending: false }).limit(200),
         supabase.from("tenants").select("id,name,slug"),
+        supabase.from("production_log").select("log_date,print_type,quantity").eq("log_date", t),
       ]);
       setLabelData({ batches: b.data || [], debits: d.data || [], credits: c.data || [] });
       setEnquiries(en.data || []);
       setTwoHrOrders(h2.data || []);
       setTenantList(tn.data || []);
+      setPrintedToday((pl.data || []).filter(r => (r.print_type || "") === "dtf").reduce((s, r) => s + (Number(r.quantity) || 0), 0));
     } catch (e) { console.error("[Dashboard] refresh", e); }
-  }, []);
+  }, [t]);
   useEffect(() => { refreshLabelData(); }, [refreshLabelData]);
   useMinutePoll(refreshLabelData);
   const tenantNameById = useMemo(() => {
@@ -1963,6 +1981,23 @@ function Dashboard({ data, goto, isAdmin, range, update, refresh }) {
     for (const t of tenantList) m.set(t.id, t.name || t.slug || t.id);
     return m;
   }, [tenantList]);
+
+  // Client label orders still to be produced/dispatched (non-CC clients like
+  // Tenzen, Colada…) — batches not yet shipped or delivered.
+  const clientPending = useMemo(() => {
+    // Pending = not yet out the door: exclude dispatched / delivered / RTO / cancelled.
+    const closed = (st) => {
+      st = (st || "").toLowerCase();
+      return st === "delivered" || st === "dispatched" || st === "cancelled" || st === "canceled" || st.startsWith("rto");
+    };
+    let orders = 0, units = 0;
+    for (const b of labelData.batches) {
+      const nm = tenantNameById.get(b.tenant_id) || "";
+      if (/culture/i.test(nm)) continue;
+      if (!closed(b.status)) { orders++; units += Number(b.unit_count) || 0; }
+    }
+    return { orders, units };
+  }, [labelData.batches, tenantNameById]);
 
   const labelStats = useMemo(() => {
     const inDate = (d) => inRange((d || "").slice(0, 10), range);
@@ -2155,6 +2190,30 @@ function Dashboard({ data, goto, isAdmin, range, update, refresh }) {
           </>
         )}
       </div>
+
+      {isAdmin && (
+        <div className="prod-strip">
+          <div className="prod-strip-head">CULTURE CIRCLE · PRODUCTION <span>since 19 Nov · pieces</span></div>
+          <div className="kpi-grid kpi-5">
+            <KPICard label="CC ordered" value={ccProd.ordered} unit="pcs" icon={Package} accent="cyan"
+              onClick={() => goto("printorders")} hint={`${ccProd.orders} orders since 19 Nov`}
+              title="Total pieces Culture Circle has ordered since 19 Nov 2026 (sum of sizes across all CC orders)." />
+            <KPICard label="CC printed" value={ccProd.printed} unit="pcs" icon={Printer} accent="green"
+              onClick={() => goto("printorders")} hint="logged as printed so far"
+              title="Pieces logged as printed across CC orders since 19 Nov." />
+            <KPICard label="CC pending" value={ccProd.pending} unit="pcs" icon={Clock}
+              accent={ccProd.pending > 0 ? "amber" : "slate"} onClick={() => goto("printorders")}
+              hint="still to print" title="CC pieces ordered − printed (since 19 Nov) — the print backlog." />
+            <KPICard label="Printed today" value={printedToday} unit="pcs" icon={Zap} accent="green"
+              onClick={() => goto("production")} hint="DTF logged today · all brands"
+              title="Pieces logged as DTF-printed today in the Production Log (floor-wide, not CC-only)." />
+            <KPICard label="Client orders pending" value={clientPending.orders} unit="orders" icon={Truck}
+              accent={clientPending.orders > 0 ? "amber" : "slate"} onClick={() => goto("clients")}
+              hint={`${clientPending.units} pcs · Tenzen, Colada…`}
+              title="Client label orders (non-CC) not yet shipped/delivered — uploaded or in production." />
+          </div>
+        </div>
+      )}
 
       {isAdmin && (
         <div className="dash-grid">
@@ -19084,6 +19143,14 @@ html, body {
 .kpi-grid.kpi-6 { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
 .kpi-grid.kpi-5 { grid-template-columns: repeat(5, 1fr); }
 .kpi-grid.kpi-4 { grid-template-columns: repeat(4, 1fr); }
+.prod-strip { margin-bottom: 20px; }
+.prod-strip .kpi-grid { margin-bottom: 0; }
+.prod-strip-head {
+  font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+  letter-spacing: 0.14em; color: var(--text-dim); text-transform: uppercase;
+  margin: 2px 2px 8px;
+}
+.prod-strip-head span { color: var(--text-muted); font-weight: 500; letter-spacing: 0.04em; }
 .kpi {
   background: var(--bg-panel);
   border: 1px solid var(--border);
