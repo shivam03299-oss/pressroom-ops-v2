@@ -3520,6 +3520,18 @@ function ProdLogModal({ onClose, onSubmit }) {
 // PAGE 4 · ORDERS
 // ═══════════════════════════════════════════════════════════════════
 function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, profile }) {
+  // Page-level date filter for the ORDERED / PRINTED / PENDING cards and the
+  // order list. Starts from the route's range (all time on /admin/printorders);
+  // remembered per browser — presets are recomputed so "today" stays today.
+  const [dateRange, setDateRange] = useState(() => {
+    try {
+      const r = JSON.parse(localStorage.getItem("orders_date_range") || "null");
+      if (r && r.preset === "custom" && r.start && r.end) return r;
+      if (r && RANGE_PRESETS[r.preset]) return RANGE_PRESETS[r.preset]();
+    } catch {}
+    return range || RANGE_PRESETS.all();
+  });
+  useEffect(() => { try { localStorage.setItem("orders_date_range", JSON.stringify(dateRange)); } catch {} }, [dateRange]);
   const [showNew, setShowNew] = useState(false);
   const [showBackdated, setShowBackdated] = useState(false);
   const [filterClient, setFilterClient] = useState("all");
@@ -3550,14 +3562,14 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
 
   const orders = data.orders
     .filter(o => filterClient === "all" || o.client === filterClient)
-    .filter(o => inRange(o.date, range));
+    .filter(o => inRange(o.date, dateRange));
 
   // Cycle-scoped stats:
   // ORDERED  = total tees billed via invoices issued in this cycle (sum of meta.lines[].qty)
   // PRINTED  = sum of order.items.printed across orders received in this cycle (matches the per-order numbers shown below)
   // PENDING  = ORDERED − PRINTED (clamped to 0)
   const cycleOrdered = (data.invoices || [])
-    .filter(inv => inRange(inv.issueDate, range))
+    .filter(inv => inRange(inv.issueDate, dateRange))
     .filter(inv => filterClient === "all" || inv.client === filterClient)
     .reduce((s, inv) => s + ((inv.meta?.lines || []).reduce((ss, l) => ss + (Number(l.qty) || 0), 0)), 0);
   const cyclePrinted = orders.reduce((s, o) => s + o.items.reduce((ss, it) => ss + Object.values(it.printed || {}).reduce((a,b) => a+b, 0), 0), 0);
@@ -3824,13 +3836,15 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
         );
       })()}
 
+      <DateRangeBar range={dateRange} setRange={setDateRange} />
+
       <div className="orders-stats">
-        <div className="os-card os-ord" title="Total pieces billed across every invoice ever raised.">
+        <div className="os-card os-ord" title="Pieces billed on invoices issued in the selected dates.">
           <div className="os-label">TOTAL ORDERED</div>
           <div className="os-val">{cycleOrdered.toLocaleString("en-IN")}<span>pcs</span></div>
-          <div className="os-sub">across all invoices</div>
+          <div className="os-sub">{dateRange.preset === "all" ? "across all invoices" : `invoices · ${formatRangeLabel(dateRange)}`}</div>
         </div>
-        <div className="os-card os-print" title="Total pieces printed across every order ever received.">
+        <div className="os-card os-print" title="Pieces printed on orders received in the selected dates.">
           <div className="os-label">TOTAL PRINTED</div>
           <div className="os-val">{cyclePrinted.toLocaleString("en-IN")}<span>pcs</span></div>
           <div className="os-sub">{cycleOrdered ? Math.round((cyclePrinted / cycleOrdered) * 100) : 0}% of target</div>
