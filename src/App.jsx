@@ -9364,57 +9364,131 @@ const ORDER_STATUS_FILTERS = [
   { key: "cancelled", label: "Cancelled" },
 ];
 
-// Build a packing-slip PDF — one A4 page per order. Each `o` is
-// { code, brand, date, customer:{name,address,phone}|null, items:[{product,size,qty}], pcs }.
+// ── Pickup exceptions ───────────────────────────────────────────────
+// A shipment is "pre-pickup" when it has an AWB but the courier hasn't
+// picked it up yet: status created/manifested, or a label like
+// "Manifested" / "Not Picked" / "Pickup Pending". Delivered, RTO and
+// off-platform ("Manually shipped") parcels are never pickup exceptions.
+function shipAgeDays(s) {
+  const t = s?.shipped_at || s?.ship_status_at || null;
+  if (!t) return null;
+  const ms = Date.now() - new Date(t).getTime();
+  return Number.isFinite(ms) ? ms / 86400000 : null;
+}
+function isPrePickupShip(s) {
+  if (!s || !s.awb) return false;
+  const st = String(s.ship_status || "").toLowerCase();
+  const lbl = String(s.ship_status_label || "").toLowerCase();
+  if (["delivered", "rto", "rto_in_transit"].includes(st)) return false;
+  if (st === "manual" || /manually shipped/.test(lbl)) return false;
+  if (st === "created" || st === "manifested") return true;
+  return /not picked|manifest|pickup pending|awaiting pickup/.test(lbl);
+}
+function pickupExceptionMatch(b, key) {
+  const ships = (Array.isArray(b?.shipments) ? b.shipments : []).filter(isPrePickupShip);
+  if (!ships.length) return false;
+  if (key === "pe_manifested") return true;                       // any awaiting pickup
+  if (key === "pe_notpicked2") return ships.some(s => (shipAgeDays(s) ?? 0) > 2);
+  if (key === "pe_notpicked5") return ships.some(s => (shipAgeDays(s) ?? 0) > 5);
+  return false;
+}
+const PICKUP_EXC_FILTERS = [
+  { key: "pe_manifested", label: "Manifested / awaiting pickup" },
+  { key: "pe_notpicked2", label: "Not picked >2 days" },
+  { key: "pe_notpicked5", label: "Not picked >5 days" },
+];
+
+// Build a packing-slip PDF sized as a 4×6in (101.6×152.4mm) thermal label —
+// one label per order. Each `o` is { code, ref, brand, date,
+// customer:{name,address,city,state,pin,phone}|null, payment, codAmt, shipMode,
+// awb, courier, items:[{product,size,qty}], pcs }. Long item lists spill onto
+// a second 4×6 label marked "(cont.)".
 async function buildPackingSlipsPDF(ordersForSlip) {
   const jspdfMod = await import("jspdf");
   const JsPDF = jspdfMod.jsPDF || jspdfMod.default;
-  const pdf = new JsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
-  const W = 210, H = 297, M = 14;
+  const W = 101.6, H = 152.4, M = 5, IW = W - 2 * M;
+  const pdf = new JsPDF({ unit: "mm", format: [W, H], orientation: "portrait" });
+  const ink = () => pdf.setTextColor(17, 17, 17);
+  const muted = () => pdf.setTextColor(110, 110, 110);
+  const border = () => { pdf.setDrawColor(30, 30, 30); pdf.setLineWidth(0.4); pdf.rect(M - 1.5, M - 1.5, IW + 3, H - 7); pdf.setLineWidth(0.2); };
+  const sizeX = W - M - 18, qtyX = W - M;
+  const itemsHead = (yy) => {
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(6.5); muted();
+    pdf.text("ITEM", M, yy); pdf.text("SIZE", sizeX, yy); pdf.text("QTY", qtyX, yy, { align: "right" });
+    pdf.setDrawColor(205, 205, 205); pdf.line(M, yy + 1.4, W - M, yy + 1.4);
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(7.5); ink();
+    return yy + 4.4;
+  };
   ordersForSlip.forEach((o, idx) => {
-    if (idx > 0) pdf.addPage();
+    if (idx > 0) pdf.addPage([W, H], "portrait");
+    border();
     let y = M + 2;
-    pdf.setFont("helvetica", "bold"); pdf.setFontSize(16); pdf.setTextColor(17, 17, 17);
+    // header
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(10.5); ink();
     pdf.text("AVIVA INTERNATIONAL", M, y);
-    pdf.setFont("helvetica", "normal"); pdf.setFontSize(10); pdf.setTextColor(120, 120, 120);
-    pdf.text("PACKING SLIP", W - M, y, { align: "right" });
-    y += 5; pdf.setDrawColor(210, 214, 220); pdf.line(M, y, W - M, y); y += 9;
-    // brand + order code
-    pdf.setFont("helvetica", "normal"); pdf.setFontSize(8.5); pdf.setTextColor(130, 130, 130);
-    pdf.text("BRAND", M, y); pdf.text("ORDER", W / 2, y);
-    pdf.setFont("helvetica", "bold"); pdf.setFontSize(13); pdf.setTextColor(17, 17, 17);
-    pdf.text(String(o.brand || "—"), M, y + 6); pdf.text(String(o.code || "—"), W / 2, y + 6);
-    y += 13;
-    if (o.date) { pdf.setFont("helvetica", "normal"); pdf.setFontSize(9); pdf.setTextColor(130, 130, 130); pdf.text("Date: " + o.date, M, y); y += 6; }
-    const c = o.customer || {};
-    if (c.name || c.address || c.phone) {
-      y += 2; pdf.setFontSize(8.5); pdf.setTextColor(130, 130, 130); pdf.text("SHIP TO", M, y); y += 5;
-      pdf.setFontSize(10.5); pdf.setTextColor(17, 17, 17);
-      if (c.name) { pdf.setFont("helvetica", "bold"); pdf.text(String(c.name), M, y); y += 5; pdf.setFont("helvetica", "normal"); }
-      if (c.address) { const ls = pdf.splitTextToSize(String(c.address), W - 2 * M); pdf.text(ls, M, y); y += 5 * ls.length; }
-      if (c.phone) { pdf.text("Ph: " + String(c.phone), M, y); y += 5; }
-      y += 1;
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(6); muted();
+    pdf.text("PACKING SLIP", W - M, y - 1.5, { align: "right" });
+    y += 2.4; pdf.setFontSize(5.8); muted();
+    pdf.text("Badli Industrial Area, Delhi 110042", M, y);
+    y += 1.8; pdf.setDrawColor(30, 30, 30); pdf.line(M, y, W - M, y); y += 4.6;
+    // order code (+ date/brand right)
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(12.5); ink();
+    pdf.text(String(o.code || "—"), M, y);
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(6.5); muted();
+    if (o.date) pdf.text(o.date, W - M, y - 3.2, { align: "right" });
+    if (o.brand) pdf.text(String(o.brand), W - M, y - 0.2, { align: "right" });
+    y += 3.8;
+    // ref (left) + payment badge (right)
+    const leftBits = [];
+    if (o.ref) leftBits.push("Ref " + o.ref);
+    if (o.shipMode) leftBits.push(String(o.shipMode));
+    pdf.setFontSize(7.2);
+    if (leftBits.length) { muted(); pdf.text(leftBits.join("  ·  "), M, y); }
+    if (o.payment) {
+      const isCod = o.payment === "COD";
+      const txt = isCod ? (o.codAmt != null ? `COD · COLLECT Rs ${Number(o.codAmt).toLocaleString("en-IN")}` : "COD") : "PREPAID";
+      pdf.setFont("helvetica", "bold"); pdf.setFontSize(7.2);
+      if (isCod) pdf.setTextColor(176, 92, 6); else pdf.setTextColor(8, 118, 70);
+      pdf.text(txt, W - M, y, { align: "right" });
+      pdf.setFont("helvetica", "normal");
     }
-    // items table header
-    y += 4;
-    pdf.setFillColor(31, 58, 95); pdf.rect(M, y, W - 2 * M, 8, "F");
-    pdf.setFont("helvetica", "bold"); pdf.setFontSize(8.5); pdf.setTextColor(255, 255, 255);
-    pdf.text("PRODUCT", M + 3, y + 5.4); pdf.text("SIZE", W - M - 44, y + 5.4); pdf.text("QTY", W - M - 3, y + 5.4, { align: "right" });
-    y += 8;
-    pdf.setFont("helvetica", "normal"); pdf.setTextColor(17, 17, 17); pdf.setFontSize(10);
+    y += 2.8; pdf.setDrawColor(205, 205, 205); pdf.line(M, y, W - M, y); y += 4;
+    // ship to
+    const c = o.customer || {};
+    pdf.setFontSize(6); muted(); pdf.text("SHIP TO", M, y); y += 3.4; ink();
+    if (c.name) { pdf.setFont("helvetica", "bold"); pdf.setFontSize(9); pdf.text(String(c.name), M, y); y += 4; pdf.setFont("helvetica", "normal"); }
+    pdf.setFontSize(7.5);
+    if (c.address) { const ls = pdf.splitTextToSize(String(c.address).replace(/[,\s]+$/, ""), IW); pdf.text(ls, M, y); y += 3.3 * ls.length; }
+    const pin = c.pin || c.pincode;
+    const locLine = [[c.city, c.state].filter(Boolean).join(", "), pin].filter(Boolean).join(" - ");
+    const addrHasPin = pin && c.address && String(c.address).includes(String(pin));
+    if (locLine && !addrHasPin) { const ls = pdf.splitTextToSize(locLine, IW); pdf.text(ls, M, y); y += 3.3 * ls.length; }
+    if (c.phone) { pdf.setFont("helvetica", "bold"); pdf.text("Ph: " + String(c.phone), M, y); pdf.setFont("helvetica", "normal"); y += 3.6; }
+    y += 1.6; pdf.setDrawColor(30, 30, 30); pdf.line(M, y, W - M, y); y += 4;
+    // items
+    y = itemsHead(y);
     for (const it of (o.items || [])) {
-      const nm = pdf.splitTextToSize(String(it.product || "—"), W - 2 * M - 56);
-      const rh = Math.max(7, 4.6 * nm.length + 2.4);
-      if (y + rh > H - 22) { pdf.addPage(); y = M; }
-      pdf.text(nm, M + 3, y + 5);
-      pdf.text(String(it.size || "—"), W - M - 44, y + 5);
-      pdf.text(String(it.qty || 0), W - M - 3, y + 5, { align: "right" });
-      pdf.setDrawColor(238, 241, 244); pdf.line(M, y + rh, W - M, y + rh);
+      const nm = pdf.splitTextToSize(String(it.product || "—"), sizeX - M - 2);
+      const rh = Math.max(3.9, 3.3 * nm.length + 1.1);
+      if (y + rh > H - 13) {
+        pdf.addPage([W, H], "portrait"); border();
+        y = M + 3; pdf.setFont("helvetica", "bold"); pdf.setFontSize(8); ink();
+        pdf.text(`${o.code}  (cont.)`, M, y); y += 4;
+        y = itemsHead(y);
+      }
+      pdf.text(nm, M, y + 2.5);
+      pdf.text(String(it.size || "—"), sizeX, y + 2.5);
+      pdf.text(String(it.qty || 0), qtyX, y + 2.5, { align: "right" });
       y += rh;
     }
-    // total
-    y += 3; pdf.setFont("helvetica", "bold"); pdf.setFontSize(11); pdf.setTextColor(17, 17, 17);
-    pdf.text("TOTAL PCS", M + 3, y + 3); pdf.text(String(o.pcs || 0), W - M - 3, y + 3, { align: "right" });
+    y += 1; pdf.setDrawColor(30, 30, 30); pdf.line(M, y, W - M, y); y += 4.6;
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(9.5); ink();
+    pdf.text("TOTAL PCS", M, y); pdf.text(String(o.pcs || 0), qtyX, y, { align: "right" });
+    // footer AWB/courier
+    if (o.awb) {
+      pdf.setFont("helvetica", "normal"); pdf.setFontSize(6.2); muted();
+      pdf.text(`AWB ${o.awb}${o.courier ? "  ·  " + o.courier : ""}`, M, H - M - 0.5);
+    }
   });
   return pdf;
 }
@@ -10107,7 +10181,15 @@ function AdminClientPrintJobs({ profile }) {
   // Two-stage filter: brand selection narrows by tenant_id, then the
   // order-search narrows by order_code / order_ref / AWB substring.
   const tenantFiltered0 = activeTenant === "all" ? batches : batches.filter(b => b.tenant_id === activeTenant);
-  const tenantFiltered = statusFilter === "all" ? tenantFiltered0 : tenantFiltered0.filter(b => orderStatusKey(b) === statusFilter);
+  const tenantFiltered = statusFilter === "all"
+    ? tenantFiltered0
+    : statusFilter.startsWith("pe_")
+      ? tenantFiltered0.filter(b => pickupExceptionMatch(b, statusFilter))
+      : tenantFiltered0.filter(b => orderStatusKey(b) === statusFilter);
+  const pickupCounts = PICKUP_EXC_FILTERS.reduce((acc, f) => {
+    acc[f.key] = tenantFiltered0.filter(b => pickupExceptionMatch(b, f.key)).length;
+    return acc;
+  }, {});
   const _q = normRef(orderSearch);
   const shown = _q
     ? tenantFiltered.filter(b => {
@@ -10319,15 +10401,27 @@ function AdminClientPrintJobs({ profile }) {
   // ── Packing slips ──────────────────────────────────────────────────
   const slipDataFor = async (b) => {
     const lines = await ensureLines(b.id);
-    const items = (lines || []).map(l => ({ product: l.product_name, size: l.size, qty: l.qty }));
+    let items = (lines || []).map(l => ({ product: l.product_name, size: l.size, qty: Number(l.qty) || 0 }));
     const ship = (b.shipments || []).find(s => s && s.source === "packing_slip" && s.customer)
-      || (b.shipments || []).find(s => s && s.customer);
+      || (b.shipments || []).find(s => s && s.customer)
+      || (b.shipments || [])[0] || null;
+    if (!items.length && Array.isArray(ship?.items)) {
+      items = ship.items.map(i => ({ product: i.productName || i.product_name || i.product, size: i.size, qty: Number(i.qty) || 0 }));
+    }
     const pcs = items.reduce((s, i) => s + (Number(i.qty) || 0), 0) || Number(b.unit_count) || 0;
+    const sum = summaryByBatch[b.id] || {};
+    const awbShip = (b.shipments || []).find(s => s && s.awb) || null;
     return {
       code: b.order_code || "—",
+      ref: ship?.order_ref || ship?.reference || "",
       brand: String(tenantMap[b.tenant_id] || b.tenant_id || "").toUpperCase(),
       date: (b.batch_date || (b.created_at || "").slice(0, 10)) || "",
       customer: ship?.customer || null,
+      payment: sum.payment || (ship?.payment_mode ? (/cod/i.test(ship.payment_mode) ? "COD" : "Prepaid") : null),
+      codAmt: sum.codAmt != null ? sum.codAmt : null,
+      shipMode: ship?.shipping_mode || "",
+      awb: awbShip?.awb || "",
+      courier: awbShip?.courier || ship?.courier || "",
       items, pcs,
     };
   };
@@ -10444,6 +10538,20 @@ function AdminClientPrintJobs({ profile }) {
           {ORDER_STATUS_FILTERS.map(f => (
             <button key={f.key} className={`wh-kind-btn ${statusFilter === f.key ? "on" : ""}`} onClick={() => setStatusFilter(f.key)}>
               {f.label.toUpperCase()}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Pickup exceptions — AWB created but courier hasn't picked up */}
+      <div className="filter-bar wh-filter-bar" style={{ marginBottom: 14, gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: "var(--ink-amber,#f59e0b)" }}>
+          <AlertTriangle size={13} /> PICKUP EXCEPTIONS
+        </span>
+        <div className="wh-kind-toggle">
+          {PICKUP_EXC_FILTERS.map(f => (
+            <button key={f.key} className={`wh-kind-btn ${statusFilter === f.key ? "on" : ""}`} onClick={() => setStatusFilter(statusFilter === f.key ? "all" : f.key)}>
+              {f.label.toUpperCase()} ({pickupCounts[f.key] || 0})
             </button>
           ))}
         </div>
