@@ -4144,17 +4144,21 @@ async function resolveCcImages(names) {
     need.push(k);
   }
   if (need.length) {
-    try {
-      const { data, error } = await supabase.functions.invoke("cc-images", { body: { names: need } });
-      if (!error && data?.images) {
-        for (const [k, u] of Object.entries(data.images)) {
-          const arr = Array.isArray(u) ? u : (u ? [u] : []);
-          cache[k] = { u: arr, t: now };
-          fresh[k] = arr;
-        }
-        try { localStorage.setItem(CC_MOCK_KEY, JSON.stringify(cache)); } catch { /* ignore */ }
+    // The edge function takes ≤60 names per call and checks 20 catalogue hits
+    // per name, so send batches of 20 in parallel (big lots have 90+ products).
+    const batches = [];
+    for (let i = 0; i < need.length; i += 20) batches.push(need.slice(i, i + 20));
+    const results = await Promise.all(batches.map(b =>
+      supabase.functions.invoke("cc-images", { body: { names: b } }).catch(() => ({ error: true }))));
+    for (const { data, error } of results) {
+      if (error || !data?.images) continue;   // leave unresolved — no mockup is non-fatal
+      for (const [k, u] of Object.entries(data.images)) {
+        const arr = Array.isArray(u) ? u : (u ? [u] : []);
+        cache[k] = { u: arr, t: now };
+        fresh[k] = arr;
       }
-    } catch { /* leave unresolved — no mockup is non-fatal */ }
+    }
+    try { localStorage.setItem(CC_MOCK_KEY, JSON.stringify(cache)); } catch { /* ignore */ }
   }
   return fresh;
 }
