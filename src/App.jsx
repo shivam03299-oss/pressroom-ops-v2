@@ -4122,7 +4122,10 @@ async function exportDtfSheet(order) {
 // the browser is CORS-blocked). Cached in localStorage so each product resolves
 // once; a non-empty list is kept indefinitely, an empty result retried after 2
 // days. Returns { name: [url, ...] } (featured first).
-const CC_MOCK_KEY = "cc_mockups_v2";
+// v3 (2026-12-23): cc-images now matches strictly (colour / version / garment
+// must agree) — bumping the key drops mockups cached under the old loose match.
+const CC_MOCK_KEY = "cc_mockups_v3";
+try { localStorage.removeItem("cc_mockups_v2"); } catch { /* ignore */ }
 function ccMockCache() {
   try { return JSON.parse(localStorage.getItem(CC_MOCK_KEY) || "{}"); } catch { return {}; }
 }
