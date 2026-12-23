@@ -1617,7 +1617,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "createproduct", label: "Create Product",  icon: Plus,         admin: true  },
     { id: "enquiries",  label: "Enquiries",       icon: MessageSquare,   enquiryStaff: true },
     { id: "hashway2hr", label: "2hr · Orders",    icon: Zap,             admin: false },
-    { id: "factoryinv", label: "2hr · Inventory", icon: Package,         admin: false },
+    { id: "factoryinv", label: "Warehouse Inventory", icon: Package,     admin: false },
     { id: "payroll",    label: "Payroll",         icon: Wallet,          admin: true  },
     { id: "ledger",     label: "Ledger",          icon: IndianRupee,     admin: true  },
     { id: "walletrecharges", label: "Wallet Recharges", icon: CreditCard, admin: true },
