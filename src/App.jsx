@@ -9341,6 +9341,84 @@ function OrderStatusChip({ batch }) {
   );
 }
 
+// Stable status key for filtering — mirrors orderDisplayStatus()'s buckets.
+function orderStatusKey(b) {
+  if (b?.status === "cancelled") return "cancelled";
+  const shipped = (Array.isArray(b?.shipments) ? b.shipments : []).filter(s => s && s.awb);
+  if (shipped.length) {
+    const codes = shipped.map(s => s.ship_status || "created");
+    if (codes.every(c => c === "delivered")) return "delivered";
+    if (codes.some(c => c === "rto" || c === "rto_in_transit")) return "rto";
+    return "dispatched";
+  }
+  if (b?.status === "ready_to_dispatch") return "ready_to_dispatch";
+  return "under_preparation";
+}
+const ORDER_STATUS_FILTERS = [
+  { key: "all", label: "All" },
+  { key: "under_preparation", label: "Under Preparation" },
+  { key: "ready_to_dispatch", label: "Ready to Ship" },
+  { key: "dispatched", label: "Dispatched" },
+  { key: "delivered", label: "Delivered" },
+  { key: "rto", label: "RTO" },
+  { key: "cancelled", label: "Cancelled" },
+];
+
+// Build a packing-slip PDF — one A4 page per order. Each `o` is
+// { code, brand, date, customer:{name,address,phone}|null, items:[{product,size,qty}], pcs }.
+async function buildPackingSlipsPDF(ordersForSlip) {
+  const jspdfMod = await import("jspdf");
+  const JsPDF = jspdfMod.jsPDF || jspdfMod.default;
+  const pdf = new JsPDF({ unit: "mm", format: "a4", orientation: "portrait" });
+  const W = 210, H = 297, M = 14;
+  ordersForSlip.forEach((o, idx) => {
+    if (idx > 0) pdf.addPage();
+    let y = M + 2;
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(16); pdf.setTextColor(17, 17, 17);
+    pdf.text("AVIVA INTERNATIONAL", M, y);
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(10); pdf.setTextColor(120, 120, 120);
+    pdf.text("PACKING SLIP", W - M, y, { align: "right" });
+    y += 5; pdf.setDrawColor(210, 214, 220); pdf.line(M, y, W - M, y); y += 9;
+    // brand + order code
+    pdf.setFont("helvetica", "normal"); pdf.setFontSize(8.5); pdf.setTextColor(130, 130, 130);
+    pdf.text("BRAND", M, y); pdf.text("ORDER", W / 2, y);
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(13); pdf.setTextColor(17, 17, 17);
+    pdf.text(String(o.brand || "—"), M, y + 6); pdf.text(String(o.code || "—"), W / 2, y + 6);
+    y += 13;
+    if (o.date) { pdf.setFont("helvetica", "normal"); pdf.setFontSize(9); pdf.setTextColor(130, 130, 130); pdf.text("Date: " + o.date, M, y); y += 6; }
+    const c = o.customer || {};
+    if (c.name || c.address || c.phone) {
+      y += 2; pdf.setFontSize(8.5); pdf.setTextColor(130, 130, 130); pdf.text("SHIP TO", M, y); y += 5;
+      pdf.setFontSize(10.5); pdf.setTextColor(17, 17, 17);
+      if (c.name) { pdf.setFont("helvetica", "bold"); pdf.text(String(c.name), M, y); y += 5; pdf.setFont("helvetica", "normal"); }
+      if (c.address) { const ls = pdf.splitTextToSize(String(c.address), W - 2 * M); pdf.text(ls, M, y); y += 5 * ls.length; }
+      if (c.phone) { pdf.text("Ph: " + String(c.phone), M, y); y += 5; }
+      y += 1;
+    }
+    // items table header
+    y += 4;
+    pdf.setFillColor(31, 58, 95); pdf.rect(M, y, W - 2 * M, 8, "F");
+    pdf.setFont("helvetica", "bold"); pdf.setFontSize(8.5); pdf.setTextColor(255, 255, 255);
+    pdf.text("PRODUCT", M + 3, y + 5.4); pdf.text("SIZE", W - M - 44, y + 5.4); pdf.text("QTY", W - M - 3, y + 5.4, { align: "right" });
+    y += 8;
+    pdf.setFont("helvetica", "normal"); pdf.setTextColor(17, 17, 17); pdf.setFontSize(10);
+    for (const it of (o.items || [])) {
+      const nm = pdf.splitTextToSize(String(it.product || "—"), W - 2 * M - 56);
+      const rh = Math.max(7, 4.6 * nm.length + 2.4);
+      if (y + rh > H - 22) { pdf.addPage(); y = M; }
+      pdf.text(nm, M + 3, y + 5);
+      pdf.text(String(it.size || "—"), W - M - 44, y + 5);
+      pdf.text(String(it.qty || 0), W - M - 3, y + 5, { align: "right" });
+      pdf.setDrawColor(238, 241, 244); pdf.line(M, y + rh, W - M, y + rh);
+      y += rh;
+    }
+    // total
+    y += 3; pdf.setFont("helvetica", "bold"); pdf.setFontSize(11); pdf.setTextColor(17, 17, 17);
+    pdf.text("TOTAL PCS", M + 3, y + 3); pdf.text(String(o.pcs || 0), W - M - 3, y + 3, { align: "right" });
+  });
+  return pdf;
+}
+
 // Inline RTO action — appears on every row in the admin Clients →
 // Orders / RTO tables. The visible action depends on where the batch
 // currently sits in its lifecycle:
@@ -9615,6 +9693,9 @@ function AdminClientPrintJobs({ profile }) {
   const [shipModal, setShipModal] = useState(null);
   const [shipBusy, setShipBusy] = useState(false);
   const [showLabels, setShowLabels] = useState(false);  // bulk 4x6 label download modal
+  const [statusFilter, setStatusFilter] = useState("all"); // order-stage filter
+  const [selected, setSelected] = useState(() => new Set()); // batchIds ticked for bulk packing slips
+  const [slipBusy, setSlipBusy] = useState(false);
   const [trackModal, setTrackModal] = useState(null);  // { batch, ref, ship } — manual tracking entry
   const [trackBusy, setTrackBusy] = useState(false);
   const [labelBusy, setLabelBusy] = useState(null); // awb being fetched
@@ -10025,7 +10106,8 @@ function AdminClientPrintJobs({ profile }) {
   const tenantIds = [...new Set(batches.map(b => b.tenant_id))];
   // Two-stage filter: brand selection narrows by tenant_id, then the
   // order-search narrows by order_code / order_ref / AWB substring.
-  const tenantFiltered = activeTenant === "all" ? batches : batches.filter(b => b.tenant_id === activeTenant);
+  const tenantFiltered0 = activeTenant === "all" ? batches : batches.filter(b => b.tenant_id === activeTenant);
+  const tenantFiltered = statusFilter === "all" ? tenantFiltered0 : tenantFiltered0.filter(b => orderStatusKey(b) === statusFilter);
   const _q = normRef(orderSearch);
   const shown = _q
     ? tenantFiltered.filter(b => {
@@ -10234,6 +10316,52 @@ function AdminClientPrintJobs({ profile }) {
     finally { setBusy(null); }
   };
 
+  // ── Packing slips ──────────────────────────────────────────────────
+  const slipDataFor = async (b) => {
+    const lines = await ensureLines(b.id);
+    const items = (lines || []).map(l => ({ product: l.product_name, size: l.size, qty: l.qty }));
+    const ship = (b.shipments || []).find(s => s && s.source === "packing_slip" && s.customer)
+      || (b.shipments || []).find(s => s && s.customer);
+    const pcs = items.reduce((s, i) => s + (Number(i.qty) || 0), 0) || Number(b.unit_count) || 0;
+    return {
+      code: b.order_code || "—",
+      brand: String(tenantMap[b.tenant_id] || b.tenant_id || "").toUpperCase(),
+      date: (b.batch_date || (b.created_at || "").slice(0, 10)) || "",
+      customer: ship?.customer || null,
+      items, pcs,
+    };
+  };
+  const downloadOneSlip = async (b) => {
+    setSlipBusy(true);
+    try {
+      const pdf = await buildPackingSlipsPDF([await slipDataFor(b)]);
+      pdf.save(`PackingSlip_${String(b.order_code || "order").replace(/[^\w.-]+/g, "_")}.pdf`);
+    } catch (e) { alert("Couldn't build packing slip: " + (e.message || e)); }
+    finally { setSlipBusy(false); }
+  };
+  const downloadBulkSlips = async () => {
+    const chosen = shown.filter(b => selected.has(b.id));
+    if (!chosen.length) return;
+    setSlipBusy(true);
+    try {
+      const data = [];
+      for (const b of chosen) data.push(await slipDataFor(b));
+      const pdf = await buildPackingSlipsPDF(data);
+      pdf.save(`PackingSlips_${chosen.length}_orders.pdf`);
+      setSelected(new Set());
+    } catch (e) { alert("Couldn't build packing slips: " + (e.message || e)); }
+    finally { setSlipBusy(false); }
+  };
+  const toggleSelect = (id) => setSelected(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const allShownSelected = shown.length > 0 && shown.every(b => selected.has(b.id));
+  const toggleSelectAll = () => setSelected(prev => {
+    const n = new Set(prev);
+    if (shown.length && shown.every(b => n.has(b.id))) shown.forEach(b => n.delete(b.id));
+    else shown.forEach(b => n.add(b.id));
+    return n;
+  });
+  const selectedCount = shown.filter(b => selected.has(b.id)).length;
+
   if (loading && batches.length === 0) return <div className="empty panel">Loading client orders…</div>;
 
   return (
@@ -10293,12 +10421,31 @@ function AdminClientPrintJobs({ profile }) {
           <Download size={14} /> Download labels
         </button>
 
+        {selectedCount > 0 && (
+          <button className="btn-primary" disabled={slipBusy} onClick={downloadBulkSlips}
+            title="Download a packing slip (one page per order) for the ticked orders"
+            style={{ display: "inline-flex", alignItems: "center", gap: 6, whiteSpace: "nowrap" }}>
+            <Download size={14} /> {slipBusy ? "Building…" : `Download packing slips (${selectedCount})`}
+          </button>
+        )}
+
         <div className="filter-summary">
           <span>
             {orderSearch.trim()
               ? `${shown.length} match${shown.length === 1 ? "" : "es"}`
               : `${shown.length} batch${shown.length === 1 ? "" : "es"}`}
           </span>
+        </div>
+      </div>
+
+      {/* Order-stage filter */}
+      <div className="filter-bar wh-filter-bar" style={{ marginBottom: 14, gap: 8, flexWrap: "wrap" }}>
+        <div className="wh-kind-toggle">
+          {ORDER_STATUS_FILTERS.map(f => (
+            <button key={f.key} className={`wh-kind-btn ${statusFilter === f.key ? "on" : ""}`} onClick={() => setStatusFilter(f.key)}>
+              {f.label.toUpperCase()}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -10309,6 +10456,10 @@ function AdminClientPrintJobs({ profile }) {
           <table className="pod-table">
             <thead>
               <tr>
+                <th style={{ width: 34, textAlign: "center" }}>
+                  <input type="checkbox" checked={allShownSelected} onChange={toggleSelectAll}
+                    title="Select all shown orders" style={{ cursor: "pointer" }} />
+                </th>
                 <th>ORDER</th><th>PCS</th><th>CHARGES</th><th>PAYMENT</th><th>STATUS</th><th>ACTIONS</th>
               </tr>
             </thead>
@@ -10323,6 +10474,10 @@ function AdminClientPrintJobs({ profile }) {
                     onMouseEnter={e => e.currentTarget.style.background = "var(--bg-elevated)"}
                     onMouseLeave={e => e.currentTarget.style.background = ""}
                   >
+                    <td onClick={e => e.stopPropagation()} style={{ textAlign: "center", width: 34 }}>
+                      <input type="checkbox" checked={selected.has(b.id)} onChange={() => toggleSelect(b.id)}
+                        title="Select for bulk packing-slip download" style={{ cursor: "pointer" }} />
+                    </td>
                     <td className="pod-prod">
                       {(() => {
                         const sum = summaryByBatch[b.id] || {};
@@ -10417,6 +10572,10 @@ function AdminClientPrintJobs({ profile }) {
                             </button>
                           );
                         })()}
+                        <button className="btn-ghost sm" disabled={slipBusy} onClick={() => downloadOneSlip(b)}
+                          title="Download a packing slip PDF for this order">
+                          <FileText size={12}/> Packing slip
+                        </button>
                         <button className="btn-ghost sm" onClick={() => toggleExpand(b.id, b.tenant_id)}>
                           {expanded === b.id ? <ChevronDown size={12}/> : <ChevronRight size={12}/>} Details
                         </button>
@@ -10425,7 +10584,7 @@ function AdminClientPrintJobs({ profile }) {
                   </tr>
                   {expanded === b.id && (
                     <tr>
-                      <td colSpan={6} style={{ padding: 0, border: "none" }}>
+                      <td colSpan={7} style={{ padding: 0, border: "none" }}>
                         {createPortal(
                         <>
                         <div className="pod-drawer-backdrop" onClick={() => setExpanded(null)} />
