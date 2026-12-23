@@ -17499,6 +17499,39 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
   }, [rows, q]);
   const matchSkus = useMemo(() => q.trim() ? new Set(filtered.map(r => r.sku)) : null, [q, filtered]);
 
+  // ── Smart search: keywords + optional size → products with mockup, rack & qty ──
+  // e.g. "oxford striped navy xl" → matching product(s) with the XL count per rack.
+  const search = useMemo(() => {
+    const raw = q.trim().toLowerCase();
+    if (!raw) return null;
+    const SZ = { xs:"XS", s:"S", sm:"S", m:"M", med:"M", l:"L", xl:"XL", xxl:"XXL", "2xl":"XXL", xxxl:"XXXL", "3xl":"XXXL", free:"FREE", os:"FREE", onesize:"FREE" };
+    const sizeSet = new Set(), words = [];
+    for (const t of raw.split(/\s+/).filter(Boolean)) (SZ[t] ? sizeSet.add(SZ[t]) : words.push(t));
+    const sizes = [...sizeSet];
+    const hits = (rows || [])
+      .filter(p => {
+        const hay = `${p.name || ""} ${p.sku || ""} ${p.product_type || ""}`.toLowerCase();
+        return words.every(w => hay.includes(w));
+      })
+      .map(p => {
+        const rrs = rackStock.filter(rs => rs.sku === p.sku && (!sizes.length || sizes.includes((rs.size || "").toUpperCase())));
+        const byRack = {};
+        for (const rs of rrs) {
+          const b = (byRack[rs.rack_id] ||= { rack: rs.rack_id, label: rackLabel[rs.rack_id] || `R${rs.rack_id}`, sizes: {}, qty: 0 });
+          b.sizes[rs.size] = (b.sizes[rs.size] || 0) + rs.qty; b.qty += rs.qty;
+        }
+        const rackList = Object.values(byRack).sort((a, b) => a.rack - b.rack);
+        const totalInRacks = rackList.reduce((a, b) => a + b.qty, 0);
+        const siteSizes = Array.isArray(p.sizes) ? p.sizes : [];
+        const siteQty = sizes.length
+          ? siteSizes.filter(s => sizes.includes((s.size || "").toUpperCase())).reduce((a, s) => a + (s.qty || 0), 0)
+          : (p.stock_qty || 0);
+        return { p, rackList, totalInRacks, siteQty };
+      })
+      .sort((a, b) => b.totalInRacks - a.totalInRacks || (a.p.name || "").localeCompare(b.p.name || ""));
+    return { words, sizes, hits };
+  }, [q, rows, rackStock, rackLabel]);
+
   const stats = useMemo(() => {
     const rs = rows || [];
     let units = 0, low = 0, out = 0, valuePaise = 0;
@@ -17585,6 +17618,45 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
           ? (matchSkus ? `${hwRacks.filter(r => rackStock.some(rs => rs.rack_id === r.id && matchSkus.has(rs.sku))).length} racks have it` : `${hwRacks.length} Hashway racks`)
           : `${filtered.length} products`}</span></div>
       </div>
+
+      {search && (
+        <section className="panel inv-sr-panel">
+          <div className="panel-head"><div>
+            <h2>SEARCH RESULTS{search.sizes.length ? ` · ${search.sizes.join(" / ")}` : ""}</h2>
+            <div className="panel-sub">{search.hits.length} product{search.hits.length === 1 ? "" : "s"} match “{q.trim()}” · tap a rack chip to open it</div>
+          </div></div>
+          {search.hits.length === 0 && <div className="empty" style={{ padding: 26 }}>No products match. Try fewer or different keywords (e.g. “oxford navy” then a size).</div>}
+          {search.hits.length > 0 && (
+            <div className="inv-sr-list">
+              {search.hits.slice(0, 40).map(({ p, rackList, totalInRacks, siteQty }) => (
+                <div className="inv-sr-row" key={p.sku}>
+                  {p.image_url
+                    ? <img className="inv-sr-thumb" src={p.image_url} alt="" loading="lazy" />
+                    : <div className="inv-sr-thumb inv-sr-ph"><Package size={18} /></div>}
+                  <div className="inv-sr-main">
+                    <div className="inv-sr-name">{p.name}</div>
+                    <div className="inv-sr-racks">
+                      {rackList.length ? rackList.map(r => (
+                        <button key={r.rack} className="inv-sr-chip" disabled={!isHashwayRack(r.rack)}
+                          onClick={() => isHashwayRack(r.rack) && setOpenRack(r.rack)}>
+                          <MapPin size={10} /><b>{r.label}</b>
+                          <span>{search.sizes.length
+                            ? Object.entries(r.sizes).map(([s, qn]) => `${s} ${qn}`).join(" · ")
+                            : `${r.qty} pcs`}</span>
+                        </button>
+                      )) : <span className="inv-sr-none">not placed on any rack yet</span>}
+                    </div>
+                  </div>
+                  <div className="inv-sr-nums">
+                    <div className="inv-sr-big">{totalInRacks}<small>in racks{search.sizes.length ? ` · ${search.sizes.join("/")}` : ""}</small></div>
+                    <div className="inv-sr-site">site stock {siteQty}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {openRack != null && isHashwayRack(openRack) && racks.find(r => r.id === openRack) && (
         <RackEditModal
@@ -18189,6 +18261,32 @@ const H2HR_FACTORY_CSS = `
 @media (max-width: 640px) {
   .fac-log-row { grid-template-columns: 1fr auto; grid-row-gap: 2px; }
   .fac-log-when { order: 1; } .fac-log-delta { order: 2; } .fac-log-who { order: 3; } .fac-log-what { order: 4; grid-column: 1 / -1; }
+}
+/* ── Smart search results ─────────────────────────────── */
+.inv-sr-panel { border: 2px solid var(--ink-blue, #2563eb); }
+.inv-sr-list { display: flex; flex-direction: column; }
+.inv-sr-row { display: grid; grid-template-columns: 48px 1fr auto; gap: 14px; align-items: center; padding: 11px 16px; border-top: 1px solid var(--border-dim, var(--border)); }
+.inv-sr-row:first-child { border-top: none; }
+.inv-sr-thumb { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; background: var(--surface-2, #f3f4f6); border: 1px solid var(--border); }
+.inv-sr-ph { display: flex; align-items: center; justify-content: center; color: var(--text-dim); }
+.inv-sr-main { min-width: 0; }
+.inv-sr-name { font-weight: 650; font-size: 13.5px; color: var(--text); margin-bottom: 5px; }
+.inv-sr-racks { display: flex; flex-wrap: wrap; gap: 6px; }
+.inv-sr-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2, #f6f7f9); font-size: 11.5px; color: var(--text); cursor: pointer; font-family: var(--font-mono); }
+.inv-sr-chip:hover:not(:disabled) { border-color: var(--ink-blue, #2563eb); background: color-mix(in srgb, var(--ink-blue, #2563eb) 10%, transparent); }
+.inv-sr-chip:disabled { cursor: default; opacity: .8; }
+.inv-sr-chip b { font-weight: 750; }
+.inv-sr-chip span { color: var(--text-muted); }
+.inv-sr-none { font-size: 11.5px; color: var(--text-dim); font-style: italic; }
+.inv-sr-nums { text-align: right; white-space: nowrap; }
+.inv-sr-big { font-size: 20px; font-weight: 750; color: var(--text); line-height: 1.1; }
+.inv-sr-big small { display: block; font-size: 9.5px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-dim); margin-top: 2px; }
+.inv-sr-site { font-size: 11px; color: var(--text-muted); margin-top: 3px; }
+@media (max-width: 640px) {
+  .inv-sr-row { grid-template-columns: 42px 1fr; grid-row-gap: 6px; }
+  .inv-sr-thumb { width: 42px; height: 42px; }
+  .inv-sr-nums { grid-column: 2; text-align: left; display: flex; align-items: baseline; gap: 10px; }
+  .inv-sr-big small { display: inline; margin-left: 4px; }
 }
 `;
 
