@@ -3810,20 +3810,10 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
   // items[].printed so the PRINTED x/y bar + page totals move immediately.
   const logProduction = async (oid, newItems) => {
     try {
-      const sumP = (items) => (items || []).reduce((s, it) => s + Object.values(it.printed || {}).reduce((a, b) => a + (Number(b) || 0), 0), 0);
-      const old = (data.orders || []).find(o => o.id === oid);
-      const delta = sumP(newItems) - sumP(old?.items);
       await updateRow("orders", oid, { items: newItems });
-      // Record a dated DTF entry so Today's Floor "Printed today" counts it
-      // (orders.items.printed has no history of its own). Positive deltas only.
-      if (delta > 0) {
-        try {
-          await supabase.from("production_log").insert({
-            product: `Order ${oid}`, print_type: "dtf", quantity: delta,
-            brand: old?.client || "Mixed", worker_name: profile?.name || null,
-          });
-        } catch (e2) { console.error("[logProduction] print-log", e2); }
-      }
+      // A dated DTF entry is recorded automatically by the DB trigger
+      // trg_log_printed_delta on every printed increase (any order, any build),
+      // so "Printed today" counts it without a client-side insert here.
       refresh();
     } catch (e) { alert("Failed to log production: " + e.message); }
   };
