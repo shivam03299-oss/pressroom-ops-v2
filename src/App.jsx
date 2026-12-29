@@ -17431,7 +17431,11 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
     if (r1.error || r2.error) { setErr((r1.error || r2.error).message); return; }
     setRacks(r1.data || []);
     setRackStock(r2.data || []);
-    if (!r3.error) setWhProducts(r3.data || []);
+    // Surface this one too. Swallowing it meant the Nothing / Aviva racks
+    // silently showed an empty catalogue when the read failed (e.g. right
+    // after the table was created, before PostgREST reloaded its schema).
+    if (r3.error) setErr("Brand catalogue (warehouse_products): " + r3.error.message);
+    else setWhProducts(r3.data || []);
   }, []);
 
   const load = useCallback(async () => {
