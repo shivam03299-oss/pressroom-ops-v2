@@ -17995,11 +17995,22 @@ function RackEditModal({ rack, brand = "hashway", stock, products, racked, onClo
   }, [stock, drafts]);
   const units = stock.reduce((a, b) => a + b.qty, 0);
 
+  const [cat, setCat] = useState("");   // category chip filter
+  const cats = useMemo(
+    () => [...new Set(products.map(p => p.product_type).filter(Boolean))].sort(),
+    [products]);
+  // Every word has to appear somewhere in the name / code / category, in any
+  // order, so the floor can type the way they talk \u2014 "black henley",
+  // "clasp navy", "polo beige" \u2014 instead of the full Shopify title.
   const candidates = useMemo(() => {
-    const n = aq.trim().toLowerCase();
-    return products.filter(p => !skus.includes(p.sku) &&
-      (!n || (p.name || "").toLowerCase().includes(n) || (p.sku || "").toLowerCase().includes(n))).slice(0, 30);
-  }, [products, skus, aq]);
+    const words = aq.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return products.filter(p => {
+      if (skus.includes(p.sku)) return false;
+      if (cat && p.product_type !== cat) return false;
+      const hay = `${p.name || ""} ${p.sku || ""} ${p.product_type || ""}`.toLowerCase();
+      return words.every(w => hay.includes(w));
+    }).slice(0, 60);
+  }, [products, skus, aq, cat]);
 
   const saveMeta = async () => {
     setRenBusy(true); setRenErr(null);
@@ -18041,14 +18052,24 @@ function RackEditModal({ rack, brand = "hashway", stock, products, racked, onClo
           <div className="rk-add">
             <div className="fac-add-search">
               <input autoFocus value={aq} onChange={e => setAq(e.target.value)}
-                placeholder={isHw ? "Search 2-hour products to put on this rack…" : `Search ${brandMeta.short} products to put on this rack…`} />
+                placeholder={isHw ? "Search 2-hour products to put on this rack…" : `Type any words — "black henley", "clasp navy"…`} />
               {!isHw && onNewProduct && (
                 <button className="btn-ghost" onClick={() => onNewProduct(brand)} title="Add a product to this brand's catalogue">
                   <Plus size={12}/> NEW PRODUCT
                 </button>
               )}
-              <button className="btn-ghost" onClick={() => { setAdding(false); setAq(""); }}>DONE</button>
+              <button className="btn-ghost" onClick={() => { setAdding(false); setAq(""); setCat(""); }}>DONE</button>
             </div>
+            {cats.length > 1 && (
+              <div className="rk-cats">
+                <button className={cat === "" ? "on" : ""} onClick={() => setCat("")}>ALL</button>
+                {cats.map(c => (
+                  <button key={c} className={cat === c ? "on" : ""} onClick={() => setCat(cat === c ? "" : c)}>
+                    {c.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="fac-add-results">
               {candidates.length === 0 && (
                 <div className="empty" style={{ padding: 16 }}>
@@ -18057,7 +18078,7 @@ function RackEditModal({ rack, brand = "hashway", stock, products, racked, onClo
                 </div>
               )}
               {candidates.map(p => (
-                <button className="fac-add-row rk-add-row" key={p.sku} onClick={() => { setDrafts(d => [...d, p.sku]); setAq(""); setAdding(false); }}>
+                <button className="fac-add-row rk-add-row" key={p.sku} onClick={() => setDrafts(d => [...d, p.sku])}>
                   {p.image_url ? <img className="fac-add-thumb" src={p.image_url} alt="" loading="lazy"/> : <div className="fac-add-thumb fac-thumb-ph"><Package size={15}/></div>}
                   <div className="fac-add-meta">
                     <div className="fac-add-name">{p.name}</div>
@@ -18456,6 +18477,10 @@ const H2HR_FACTORY_CSS = `
 .rk-foot { font-family: var(--font-mono); font-size: 10px; color: var(--text-dim); margin-top: auto; }
 .rk-hitline { color: var(--ink-accent); }
 .rk-aviva { background: var(--bg-input); border-style: dashed; min-height: 84px; }
+.rk-cats { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 2px 10px; }
+.rk-cats button { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: .08em; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--text-dim); cursor: pointer; }
+.rk-cats button:hover { border-color: var(--ink-accent); color: var(--text); }
+.rk-cats button.on { background: var(--ink-accent); border-color: var(--ink-accent); color: #fff; }
 .rk-owner { font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: .12em; color: var(--text-dim); padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; }
 
 .modal:has(.rk-modal) { width: min(1000px, 96vw); }
