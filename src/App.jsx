@@ -17370,10 +17370,28 @@ const CLIENT_PRODUCTS_CSS = `
 // ═══════════════════════════════════════════════════════════════════
 const H2HR_LOW_STOCK_UNITS = 8;
 
-// Warehouse rack split (per Shivam, 2026-12-22): R01–R21 hold Hashway / 2-hour
-// stock; R22–R31 are Aviva's own inventory and never take 2-hour products.
+// Warehouse rack split (per Shivam, 2026-12-22; Nothing Studios added
+// 2026-12-29). The owner now lives on hashway_2hr_racks.brand, so the DB —
+// not just this screen — refuses a rack the wrong brand's stock:
+//   R01–R21  hashway  · 2-hour storefront stock (express.hashway.in)
+//   R22–R26  nothing  · Nothing Studios inventory
+//   R27–R31  aviva    · Aviva's own inventory
 const H2HR_LAST_HASHWAY_RACK = 21;
 const isHashwayRack = (id) => Number(id) >= 1 && Number(id) <= H2HR_LAST_HASHWAY_RACK;
+const rackBrand = (r) => (r && r.brand) || "hashway";
+
+// Catalogues for the non-Hashway brands live in warehouse_products, kept out
+// of hashway_2hr_products deliberately: that table IS the 2-hour storefront
+// (public RLS read on active = true) and its Shopify sync owns what's in it,
+// so a Nothing Studios product put there would either surface on
+// express.hashway.in or get deactivated behind our backs.
+const WH_BRANDS = {
+  nothing: { key: "nothing", label: "NOTHING STUDIOS", short: "NOTHING",
+             sub: "Nothing Studios stock held at Badli · separate from the 2-hour storefront — 2-hour orders can't be picked from these racks" },
+  aviva:   { key: "aviva",   label: "AVIVA INVENTORY", short: "AVIVA",
+             sub: "Aviva's own stock · separate from the 2-hour storefront" },
+};
+const WH_SIZE_CHOICES = ["XS", "S", "M", "L", "XL", "XXL", "XXXL", "FREE"];
 
 // Canonical apparel size columns for the stock table. Products whose sizes
 // are all in this set align to these columns (missing size = blank cell);
@@ -17400,16 +17418,20 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
   const [racks, setRacks] = useState([]);
   const [rackStock, setRackStock] = useState([]);
   const [openRack, setOpenRack] = useState(null);
+  const [whProducts, setWhProducts] = useState([]);   // warehouse_products (nothing / aviva)
+  const [whEdit, setWhEdit] = useState(null);         // { brand, product? } — add/edit catalogue entry
   useEffect(() => { localStorage.setItem("h2hr_inv_view", view); }, [view]);
 
   const loadRacks = useCallback(async () => {
-    const [r1, r2] = await Promise.all([
-      supabase.from("hashway_2hr_racks").select("id,label,note,updated_at").order("id"),
+    const [r1, r2, r3] = await Promise.all([
+      supabase.from("hashway_2hr_racks").select("id,label,note,brand,updated_at").order("id"),
       supabase.from("hashway_2hr_rack_stock").select("rack_id,sku,size,qty,updated_at,updated_by_name").limit(5000),
+      supabase.from("warehouse_products").select("brand,sku,name,product_type,image_url,sizes,active").eq("active", true).order("name"),
     ]);
     if (r1.error || r2.error) { setErr((r1.error || r2.error).message); return; }
     setRacks(r1.data || []);
     setRackStock(r2.data || []);
+    if (!r3.error) setWhProducts(r3.data || []);
   }, []);
 
   const load = useCallback(async () => {
@@ -17445,6 +17467,7 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "hashway_2hr_stock_log" }, loadLog)
       .on("postgres_changes", { event: "*", schema: "public", table: "hashway_2hr_rack_stock" }, loadRacks)
       .on("postgres_changes", { event: "*", schema: "public", table: "hashway_2hr_racks" }, loadRacks)
+      .on("postgres_changes", { event: "*", schema: "public", table: "warehouse_products" }, loadRacks)
       .subscribe();
     return () => { supabase.removeChannel(ch); };
   }, [load, loadLog, loadRacks]);
@@ -17452,8 +17475,17 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
   // ── Rack maps ─────────────────────────────────────────────────────
   // racked[sku][size] = units across all racks; locs[sku] = [{rack,label,qty}]
   const rackLabel = useMemo(() => Object.fromEntries(racks.map(r => [r.id, r.label])), [racks]);
-  const hwRacks = useMemo(() => racks.filter(r => isHashwayRack(r.id)), [racks]);
-  const avivaRacks = useMemo(() => racks.filter(r => !isHashwayRack(r.id)), [racks]);
+  const hwRacks    = useMemo(() => racks.filter(r => rackBrand(r) === "hashway"), [racks]);
+  const nsRacks    = useMemo(() => racks.filter(r => rackBrand(r) === "nothing"), [racks]);
+  const avivaRacks = useMemo(() => racks.filter(r => rackBrand(r) === "aviva"),   [racks]);
+  const hwRackIds  = useMemo(() => new Set(hwRacks.map(r => r.id)), [hwRacks]);
+  const brandByRack = useMemo(() => Object.fromEntries(racks.map(r => [r.id, rackBrand(r)])), [racks]);
+  // Catalogue for a rack: Hashway racks draw on the live 2-hour products,
+  // every other brand on its own warehouse_products rows.
+  const productsForRack = useCallback((rackId) => {
+    const b = brandByRack[rackId] || "hashway";
+    return b === "hashway" ? (rows || []) : whProducts.filter(p => p.brand === b);
+  }, [brandByRack, rows, whProducts]);
   const { racked, locs } = useMemo(() => {
     const racked = {}, locMap = {};
     for (const rs of rackStock) {
@@ -17468,7 +17500,10 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
   }, [rackStock]);
   const rackStats = useMemo(() => {
     let rackedUnits = 0, unracked = 0, over = 0, used = new Set();
-    for (const rs of rackStock) { rackedUnits += rs.qty; used.add(rs.rack_id); }
+    for (const rs of rackStock) {
+      if (!hwRackIds.has(rs.rack_id)) continue;   // Nothing / Aviva racks are counted separately
+      rackedUnits += rs.qty; used.add(rs.rack_id);
+    }
     for (const p of rows || []) {
       for (const s of (Array.isArray(p.sizes) ? p.sizes : [])) {
         const d = (s.qty || 0) - (racked[p.sku]?.[s.size] || 0);
@@ -17476,7 +17511,7 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
       }
     }
     return { rackedUnits, unracked, over, used: used.size };
-  }, [rackStock, rows, racked]);
+  }, [rackStock, rows, racked, hwRackIds]);
 
   const filtered = useMemo(() => {
     const rs = rows || [];
@@ -17627,8 +17662,7 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
                     <div className="inv-sr-name">{p.name}</div>
                     <div className="inv-sr-racks">
                       {rackList.length ? rackList.map(r => (
-                        <button key={r.rack} className="inv-sr-chip" disabled={!isHashwayRack(r.rack)}
-                          onClick={() => isHashwayRack(r.rack) && setOpenRack(r.rack)}>
+                        <button key={r.rack} className="inv-sr-chip" onClick={() => setOpenRack(r.rack)}>
                           <MapPin size={10} /><b>{r.label}</b>
                           <span>{search.sizes.length
                             ? Object.entries(r.sizes).map(([s, qn]) => `${s} ${qn}`).join(" · ")
@@ -17648,14 +17682,25 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
         </section>
       )}
 
-      {openRack != null && isHashwayRack(openRack) && racks.find(r => r.id === openRack) && (
+      {openRack != null && racks.find(r => r.id === openRack) && (
         <RackEditModal
           rack={racks.find(r => r.id === openRack)}
+          brand={brandByRack[openRack] || "hashway"}
           stock={rackStock.filter(rs => rs.rack_id === openRack)}
-          products={rows || []}
+          products={productsForRack(openRack)}
           racked={racked}
           onClose={() => setOpenRack(null)}
           onChanged={loadRacks}
+          onNewProduct={(b) => setWhEdit({ brand: b })}
+        />
+      )}
+
+      {whEdit && (
+        <WarehouseProductModal
+          brand={whEdit.brand}
+          product={whEdit.product}
+          onClose={() => setWhEdit(null)}
+          onSaved={() => { setWhEdit(null); loadRacks(); }}
         />
       )}
 
@@ -17701,17 +17746,34 @@ function Hashway2hrFactoryInventory({ profile, isAdmin }) {
         </section>
       )}
 
+      {view === "racks" && nsRacks.length > 0 && (
+        <BrandRackPanel
+          brand="nothing"
+          racks={nsRacks}
+          rackStock={rackStock}
+          products={whProducts.filter(p => p.brand === "nothing")}
+          matchSkus={matchSkus}
+          onOpenRack={setOpenRack}
+          onAddProduct={() => setWhEdit({ brand: "nothing" })}
+        />
+      )}
+
       {view === "racks" && avivaRacks.length > 0 && (
         <section className="panel">
           <div className="panel-head"><div><h2>AVIVA INVENTORY · R{String(avivaRacks[0].id).padStart(2, "0")}–R{String(avivaRacks[avivaRacks.length - 1].id).padStart(2, "0")}</h2><div className="panel-sub">Aviva's own stock — not part of the 2-hour storefront · 2-hour products can't be placed here</div></div></div>
           <div className="rk-grid">
-            {avivaRacks.map(r => (
-              <div key={r.id} className="rk-tile rk-aviva" title="Aviva rack — reserved for Aviva inventory">
-                <div className="rk-top"><span className="rk-label">{r.label}</span><span className="rk-owner">AVIVA</span></div>
-                {r.note && <div className="rk-note">{r.note}</div>}
-                <div className="rk-foot">reserved for Aviva stock</div>
-              </div>
-            ))}
+            {avivaRacks.map(r => {
+              const items = rackStock.filter(rs => rs.rack_id === r.id);
+              const units = items.reduce((a, b) => a + b.qty, 0);
+              return (
+                <button key={r.id} onClick={() => setOpenRack(r.id)}
+                  className={`rk-tile rk-aviva${units ? "" : " rk-empty"}`} title="Aviva rack">
+                  <div className="rk-top"><span className="rk-label">{r.label}</span><span className="rk-owner">AVIVA</span></div>
+                  {r.note && <div className="rk-note">{r.note}</div>}
+                  <div className="rk-foot">{units ? `${units} pcs` : "reserved for Aviva stock"}</div>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
@@ -17755,10 +17817,169 @@ function h2hrAgo(ts) {
   return `${Math.round(h / 24)}d ago`;
 }
 
+// A non-Hashway brand's rack block (Nothing Studios today). Same tiles and
+// same per-rack editor as the Hashway racks, but the products come from that
+// brand's own warehouse_products catalogue, and hashway_2hr_set_rack_stock
+// refuses a SKU from the wrong catalogue, so the two can never mix.
+function BrandRackPanel({ brand, racks, rackStock, products, matchSkus, onOpenRack, onAddProduct }) {
+  const meta = WH_BRANDS[brand] || { label: brand.toUpperCase(), short: brand.toUpperCase(), sub: "" };
+  const ids = new Set(racks.map(r => r.id));
+  const mine = rackStock.filter(rs => ids.has(rs.rack_id));
+  const units = mine.reduce((a, b) => a + b.qty, 0);
+  const prodBySku = Object.fromEntries(products.map(p => [p.sku, p]));
+  const span = racks.length
+    ? `R${String(racks[0].id).padStart(2, "0")}–R${String(racks[racks.length - 1].id).padStart(2, "0")}`
+    : "";
+
+  return (
+    <section className="panel">
+      <div className="panel-head">
+        <div>
+          <h2>{meta.label} · {span}</h2>
+          <div className="panel-sub">{meta.sub}</div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span className="mono-label" style={{ opacity: .7 }}>
+            {units} pcs · {products.length} product{products.length === 1 ? "" : "s"} in catalogue
+          </span>
+          <button className="btn-ghost" onClick={onAddProduct}><Plus size={13}/> ADD PRODUCT</button>
+        </div>
+      </div>
+      {products.length === 0 && (
+        <div className="empty" style={{ padding: 22 }}>
+          No {meta.short} products in the catalogue yet. Add the styles that are going on {span},
+          then tap a rack and count them in per size.
+        </div>
+      )}
+      <div className="rk-grid">
+        {racks.map(r => {
+          const items = mine.filter(rs => rs.rack_id === r.id);
+          const u = items.reduce((a, b) => a + b.qty, 0);
+          const skus = [...new Set(items.map(i => i.sku))];
+          const hit = matchSkus && skus.some(sk => matchSkus.has(sk));
+          const last = items.reduce((m, i) => (!m || i.updated_at > m.updated_at ? i : m), null);
+          return (
+            <button key={r.id} onClick={() => onOpenRack(r.id)}
+              className={`rk-tile${u ? "" : " rk-empty"}${matchSkus ? (hit ? " rk-hit" : " rk-dim") : ""}`}>
+              <div className="rk-top">
+                <span className="rk-label">{r.label}</span>
+                <span className="rk-units">{u}<small>pcs</small></span>
+              </div>
+              {r.note && <div className="rk-note">{r.note}</div>}
+              <div className="rk-thumbs">
+                {skus.slice(0, 5).map(sk => prodBySku[sk]?.image_url
+                  ? <img key={sk} src={prodBySku[sk].image_url} alt="" loading="lazy" title={prodBySku[sk]?.name} />
+                  : <span key={sk} className="rk-thumb-ph"><Package size={11}/></span>)}
+                {skus.length > 5 && <span className="rk-more">+{skus.length - 5}</span>}
+                {!skus.length && <span className="rk-emptytxt">EMPTY</span>}
+              </div>
+              <div className="rk-foot">
+                {skus.length
+                  ? `${skus.length} product${skus.length === 1 ? "" : "s"}${last ? ` · ${h2hrAgo(last.updated_at)}${last.updated_by_name ? " · " + last.updated_by_name.split(" ")[0] : ""}` : ""}`
+                  : "tap to add stock"}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+// Add or edit a style in a brand catalogue (warehouse_products). Deliberately
+// NOT hashway_2hr_products — see the note on WH_BRANDS.
+function WarehouseProductModal({ brand, product, onClose, onSaved }) {
+  const meta = WH_BRANDS[brand] || { label: brand.toUpperCase(), short: brand.toUpperCase() };
+  const editing = !!product;
+  const [name, setName] = useState(product?.name || "");
+  const [sku, setSku] = useState(product?.sku || "");
+  const [type, setType] = useState(product?.product_type || "");
+  const [img, setImg] = useState(product?.image_url || "");
+  const [sizes, setSizes] = useState(() => {
+    const s = (Array.isArray(product?.sizes) ? product.sizes : []).map(x => x.size).filter(Boolean);
+    return s.length ? s : ["S", "M", "L", "XL"];
+  });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+
+  // Warehouse key, not a Shopify SKU — it only has to be unique inside this
+  // brand's catalogue, so derive a readable one from the name.
+  const autoSku = useMemo(() => {
+    const slug = (name || "").toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+    return slug ? `${brand === "nothing" ? "ns" : brand}-${slug}` : "";
+  }, [name, brand]);
+  const finalSku = (sku.trim() || autoSku);
+
+  const toggle = (sz) => setSizes(v => v.includes(sz) ? v.filter(x => x !== sz) : [...v, sz]);
+
+  const save = async () => {
+    if (!name.trim()) { setErr("Give the product a name."); return; }
+    if (!finalSku) { setErr("Couldn't build a code from that name — type one."); return; }
+    if (!sizes.length) { setErr("Pick at least one size."); return; }
+    setBusy(true); setErr(null);
+    const { error } = await supabase.rpc("warehouse_upsert_product", {
+      p_brand: brand,
+      p_sku: finalSku,
+      p_name: name.trim(),
+      p_product_type: type.trim() || null,
+      p_image_url: img.trim() || null,
+      p_sizes: WH_SIZE_CHOICES.filter(z => sizes.includes(z)),
+    });
+    setBusy(false);
+    if (error) { setErr(error.message); return; }
+    onSaved();
+  };
+
+  return (
+    <Modal title={`${editing ? "Edit" : "New"} ${meta.short} product`} onClose={() => !busy && onClose()}>
+      <div style={{ display: "grid", gap: 12 }}>
+        <div className="rk-hint">
+          Goes in {meta.short}'s own catalogue so the warehouse team can count it onto a {meta.short} rack.
+          It is not added to the 2-hour storefront and is never sold from express.hashway.in.
+        </div>
+        <label className="mono-label">PRODUCT NAME
+          <input autoFocus value={name} onChange={e => setName(e.target.value)} maxLength={120}
+            placeholder="e.g. Oversized Henley Waffle Tee — Steel Grey" disabled={busy} />
+        </label>
+        <label className="mono-label">CODE {editing ? "" : "(auto from the name — change if you like)"}
+          <input value={sku} onChange={e => setSku(e.target.value)} maxLength={80} disabled={busy || editing}
+            placeholder={autoSku || "ns-…"} />
+        </label>
+        <label className="mono-label">CATEGORY (optional)
+          <input value={type} onChange={e => setType(e.target.value)} maxLength={60}
+            placeholder="e.g. Henley / Hoodie / Polo" disabled={busy} />
+        </label>
+        <label className="mono-label">IMAGE URL (optional)
+          <input value={img} onChange={e => setImg(e.target.value)} maxLength={500}
+            placeholder="https://… product photo, shows on the rack tile" disabled={busy} />
+        </label>
+        <div>
+          <div className="mono-label" style={{ marginBottom: 6 }}>SIZES ON THE RACK</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            {WH_SIZE_CHOICES.map(z => (
+              <button key={z} type="button" disabled={busy}
+                className={sizes.includes(z) ? "btn-primary" : "btn-ghost"}
+                style={{ padding: "5px 11px", fontSize: 12 }}
+                onClick={() => toggle(z)}>{z}</button>
+            ))}
+          </div>
+        </div>
+        {err && <div className="fac-err-line"><AlertTriangle size={12}/> {err}</div>}
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+          <button className="btn-ghost" onClick={onClose} disabled={busy}>CANCEL</button>
+          <button className="btn-primary" onClick={save} disabled={busy}>{busy ? "SAVING…" : editing ? "SAVE" : "ADD PRODUCT"}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 // One rack: every product on it with per-size counts. The warehouse team
 // edits counts here; saving writes only the rack table (hashway_2hr_rack_stock)
 // — the live storefront stock is NOT changed from this screen.
-function RackEditModal({ rack, stock, products, racked, onClose, onChanged }) {
+function RackEditModal({ rack, brand = "hashway", stock, products, racked, onClose, onChanged, onNewProduct }) {
+  const isHw = brand === "hashway";
+  const brandMeta = WH_BRANDS[brand] || { label: "HASHWAY · 2-HOUR", short: "HASHWAY" };
   const prodBySku = useMemo(() => Object.fromEntries(products.map(p => [p.sku, p])), [products]);
   const [drafts, setDrafts] = useState([]);          // skus added locally, not yet saved
   const [adding, setAdding] = useState(false);
@@ -17798,13 +18019,17 @@ function RackEditModal({ rack, stock, products, racked, onClose, onChanged }) {
         </div>
         {renErr && <div className="fac-err-line"><AlertTriangle size={12}/> {renErr}</div>}
 
-        <div className="rk-hint">Count what is physically on this rack and type it per size. This updates the rack map only — the 2-hour site stock changes from the BY PRODUCT tab.</div>
+        <div className="rk-hint">
+          {isHw
+            ? "Count what is physically on this rack and type it per size. This updates the rack map only — the 2-hour site stock changes from the BY PRODUCT tab."
+            : `${brandMeta.short} rack · count what is physically on it and type it per size. This is ${brandMeta.short}'s own stock — it is not the 2-hour storefront and nothing here is sold from express.hashway.in.`}
+        </div>
 
         {skus.length === 0 && !adding && <div className="empty" style={{ padding: 22 }}>This rack is empty. Add the products that are on it.</div>}
 
         <div className="rk-list">
           {skus.map(sku => (
-            <RackSkuRow key={sku} rackId={rack.id} sku={sku} p={prodBySku[sku]}
+            <RackSkuRow key={sku} rackId={rack.id} sku={sku} p={prodBySku[sku]} brand={brand}
               rows={stock.filter(s => s.sku === sku)} rackedAll={racked[sku] || {}}
               isDraft={drafts.includes(sku) && !stock.some(s => s.sku === sku)}
               onDropDraft={() => setDrafts(d => d.filter(x => x !== sku))}
@@ -17815,17 +18040,28 @@ function RackEditModal({ rack, stock, products, racked, onClose, onChanged }) {
         {adding ? (
           <div className="rk-add">
             <div className="fac-add-search">
-              <input autoFocus value={aq} onChange={e => setAq(e.target.value)} placeholder="Search 2-hour products to put on this rack…" />
+              <input autoFocus value={aq} onChange={e => setAq(e.target.value)}
+                placeholder={isHw ? "Search 2-hour products to put on this rack…" : `Search ${brandMeta.short} products to put on this rack…`} />
+              {!isHw && onNewProduct && (
+                <button className="btn-ghost" onClick={() => onNewProduct(brand)} title="Add a product to this brand's catalogue">
+                  <Plus size={12}/> NEW PRODUCT
+                </button>
+              )}
               <button className="btn-ghost" onClick={() => { setAdding(false); setAq(""); }}>DONE</button>
             </div>
             <div className="fac-add-results">
-              {candidates.length === 0 && <div className="empty" style={{ padding: 16 }}>No products found.</div>}
+              {candidates.length === 0 && (
+                <div className="empty" style={{ padding: 16 }}>
+                  {isHw ? "No products found."
+                    : <>No {brandMeta.short} products{aq.trim() ? " match that" : " in the catalogue yet"}. {onNewProduct && <button className="btn-ghost" style={{ marginLeft: 6 }} onClick={() => onNewProduct(brand)}><Plus size={12}/> ADD ONE</button>}</>}
+                </div>
+              )}
               {candidates.map(p => (
                 <button className="fac-add-row rk-add-row" key={p.sku} onClick={() => { setDrafts(d => [...d, p.sku]); setAq(""); setAdding(false); }}>
                   {p.image_url ? <img className="fac-add-thumb" src={p.image_url} alt="" loading="lazy"/> : <div className="fac-add-thumb fac-thumb-ph"><Package size={15}/></div>}
                   <div className="fac-add-meta">
                     <div className="fac-add-name">{p.name}</div>
-                    <div className="fac-add-price">site stock {p.stock_qty || 0} · in racks {Object.values(racked[p.sku] || {}).reduce((a, b) => a + b, 0)}</div>
+                    <div className="fac-add-price">{isHw ? `site stock ${p.stock_qty || 0} · ` : ""}in racks {Object.values(racked[p.sku] || {}).reduce((a, b) => a + b, 0)}</div>
                   </div>
                   <Plus size={14}/>
                 </button>
@@ -17840,7 +18076,7 @@ function RackEditModal({ rack, stock, products, racked, onClose, onChanged }) {
   );
 }
 
-function RackSkuRow({ rackId, sku, p, rows, rackedAll, isDraft, onDropDraft, onSaved }) {
+function RackSkuRow({ rackId, sku, p, rows, rackedAll, isDraft, onDropDraft, onSaved, brand = "hashway" }) {
   // Sizes = the product's sizes, plus any odd size already stored on the rack.
   const sizeList = useMemo(() => {
     const base = (Array.isArray(p?.sizes) ? p.sizes : []).map(s => s.size);
@@ -17881,7 +18117,9 @@ function RackSkuRow({ rackId, sku, p, rows, rackedAll, isDraft, onDropDraft, onS
         {p?.image_url ? <img className="fac-thumb" src={p.image_url} alt="" loading="lazy" /> : <div className="fac-thumb fac-thumb-ph"><Package size={16}/></div>}
         <div className="fac-meta">
           <div className="fac-name" title={p?.name}>{p?.name || sku}</div>
-          <div className="fac-sub">{total} pcs on this rack · site stock {p?.stock_qty ?? "—"}</div>
+          <div className="fac-sub">{total} pcs on this rack · {brand === "hashway"
+            ? `site stock ${p?.stock_qty ?? "—"}`
+            : `${Object.values(rackedAll || {}).reduce((a, b) => a + b, 0)} across all racks`}</div>
         </div>
       </div>
       <div className="rk-sizes">
@@ -18217,8 +18455,7 @@ const H2HR_FACTORY_CSS = `
 .rk-emptytxt { font-family: var(--font-mono); font-size: 10px; letter-spacing: .12em; color: var(--text-dim); }
 .rk-foot { font-family: var(--font-mono); font-size: 10px; color: var(--text-dim); margin-top: auto; }
 .rk-hitline { color: var(--ink-accent); }
-.rk-aviva { cursor: default; background: var(--bg-input); border-style: dashed; min-height: 84px; }
-.rk-aviva:hover { border-color: var(--border); box-shadow: none; }
+.rk-aviva { background: var(--bg-input); border-style: dashed; min-height: 84px; }
 .rk-owner { font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: .12em; color: var(--text-dim); padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; }
 
 .modal:has(.rk-modal) { width: min(1000px, 96vw); }
