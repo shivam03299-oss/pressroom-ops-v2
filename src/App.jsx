@@ -1955,7 +1955,7 @@ function Dashboard({ data, goto, isAdmin, range, update, refresh }) {
   const [enquiries,   setEnquiries]   = useState([]);
   const [twoHrOrders, setTwoHrOrders] = useState([]);
   const [tenantList,  setTenantList]  = useState([]);
-  const [printedToday, setPrintedToday] = useState(0);   // DTF pieces logged today (floor-wide)
+  const [printedToday, setPrintedToday] = useState(0);   // pieces logged today via order LOG PRODUCTION (floor logs excluded)
   const refreshLabelData = useCallback(async () => {
     try {
       const [b, d, c, en, h2, tn, pl] = await Promise.all([
@@ -1965,13 +1965,14 @@ function Dashboard({ data, goto, isAdmin, range, update, refresh }) {
         supabase.from("enquiries").select("id,name,phone,brand_name,monthly_volume,source,status,contacted_at,created_at,service_type").order("created_at", { ascending: false }).limit(200),
         supabase.from("hashway_2hr_orders").select("id,status,total_paise,customer_name,customer_phone,pincode,created_at,paid_at").order("created_at", { ascending: false }).limit(200),
         supabase.from("tenants").select("id,name,slug"),
-        supabase.from("production_log").select("log_date,print_type,quantity").eq("log_date", t),
+        supabase.from("production_log").select("log_date,print_type,quantity,product").eq("log_date", t).like("product", "Order %"),
       ]);
       setLabelData({ batches: b.data || [], debits: d.data || [], credits: c.data || [] });
       setEnquiries(en.data || []);
       setTwoHrOrders(h2.data || []);
       setTenantList(tn.data || []);
-      setPrintedToday((pl.data || []).filter(r => (r.print_type || "") === "dtf").reduce((s, r) => s + (Number(r.quantity) || 0), 0));
+      // Order logs only (LOG PRODUCTION on orders) — floor punch-out logs are excluded so pieces aren't double-counted.
+      setPrintedToday((pl.data || []).filter(r => String(r.product || "").startsWith("Order ")).reduce((s, r) => s + (Number(r.quantity) || 0), 0));
     } catch (e) { console.error("[Dashboard] refresh", e); }
   }, [t]);
   useEffect(() => { refreshLabelData(); }, [refreshLabelData]);
@@ -2205,7 +2206,7 @@ function Dashboard({ data, goto, isAdmin, range, update, refresh }) {
               accent={ccProd.pending > 0 ? "amber" : "slate"} onClick={() => goto("printorders")}
               hint="still to print" title="CC pieces ordered − printed (since 19 Nov) — the print backlog." />
             <KPICard label="Printed today" value={printedToday} unit="pcs" icon={Zap} accent="green"
-              onClick={() => goto("production")} hint="DTF logged today · all brands"
+              onClick={() => goto("production")} hint="Order logs today · all brands"
               title="Pieces logged as DTF-printed today in the Production Log (floor-wide, not CC-only)." />
             <KPICard label="Client orders pending" value={clientPending.orders} unit="orders" icon={Truck}
               accent={clientPending.orders > 0 ? "amber" : "slate"} onClick={() => goto("clients")}
