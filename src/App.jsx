@@ -17372,11 +17372,15 @@ const CLIENT_PRODUCTS_CSS = `
 const H2HR_LOW_STOCK_UNITS = 8;
 
 // Warehouse rack split (per Shivam, 2026-12-22; Nothing Studios added
-// 2026-12-29). The owner now lives on hashway_2hr_racks.brand, so the DB —
-// not just this screen — refuses a rack the wrong brand's stock:
+// 2026-12-29, R27 moved to Nothing 2026-12-31). The owner now lives on
+// hashway_2hr_racks.brand, so the DB — not just this screen — refuses a rack
+// the wrong brand's stock:
 //   R01–R21  hashway  · 2-hour storefront stock (express.hashway.in)
-//   R22–R26  nothing  · Nothing Studios inventory
-//   R27–R31  aviva    · Aviva's own inventory
+//   R22–R27  nothing  · Nothing Studios inventory, one size per rack
+//                       (R22 XS, R23 S, R24 M, R25 L, R26 XXL, R27 XL)
+//   R28–R31  aviva    · Aviva's own inventory
+// The headings read their range off the rack list, so moving a rack between
+// brands needs only the DB row changed — nothing here is hardcoded.
 const H2HR_LAST_HASHWAY_RACK = 21;
 const isHashwayRack = (id) => Number(id) >= 1 && Number(id) <= H2HR_LAST_HASHWAY_RACK;
 const rackBrand = (r) => (r && r.brand) || "hashway";
