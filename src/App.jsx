@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
-  LayoutDashboard, Users, Printer, ClipboardList, Warehouse, TrendingUp,
+  LayoutDashboard, Users, Printer, ClipboardList, Warehouse, TrendingUp, Factory,
   LogIn, LogOut, Plus, Trash2, Edit3, Check, X, AlertTriangle, Package,
   Clock, IndianRupee, ArrowUpRight, ArrowDownRight, Search, Shirt,
   Calendar, ChevronRight, Activity, MapPin, List, Wallet, Truck, BarChart3, RotateCcw, Send,
@@ -1340,7 +1340,7 @@ function LoginPage() {
 // rewrite serves index.html for all of these). No router lib — we read
 // the pathname on mount and pushState on navigation.
 const ADMIN_PAGE_IDS = new Set([
-  "dashboard", "attendance", "production", "orders", "printorders", "rtoinventory", "clientorders", "clients",
+  "dashboard", "attendance", "production", "tobeproduced", "orders", "printorders", "rtoinventory", "clientorders", "clients",
   "catalog", "clientproducts", "createproduct", "enquiries", "dailyorders", "warehouse", "hashway2hr", "expressinv",
   "factoryinv", "payroll", "pnl", "yorakupnl", "bankimport", "ledger", "insights", "hashway",
   "myprofile", "team", "support",
@@ -1469,6 +1469,7 @@ function AuthenticatedApp({ profile, userEmail }) {
     attendance:   <Attendance   data={data} update={update} refresh={refresh} profile={profile} isAdmin={isAdmin} range={range} />,
     production:   <Production   data={data} update={update} refresh={refresh} profile={profile} isAdmin={isAdmin} range={range} />,
     prodlog:      <ProductionLog profile={profile} isAdmin={isAdmin} />,
+    tobeproduced: isAdmin ? <ProductionToBeDone /> : <div className="empty panel">Access denied.</div>,
     orders:       (
       <div>
         <PageHeader title="Orders" sub="client label-upload orders · production → pack → dispatch" />
@@ -1609,6 +1610,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "rtoinventory", label: "RTO Inventory",  icon: Package,         admin: true  },
     { id: "codremit",   label: "COD Remittance",  icon: Send,            admin: true  },
     { id: "prodlog",    label: "Production Log",  icon: Printer,         admin: false },
+    { id: "tobeproduced", label: "Production To Be Done", icon: Factory, admin: true  },
     { id: "support",    label: "Support Tickets", icon: MessageSquare,   enquiryStaff: true },
     { id: "clients",    label: "Clients",         icon: Users,           admin: true  },
     { id: "connectstore", label: "Connect Store", icon: ExternalLink,    admin: true  },
@@ -17560,6 +17562,211 @@ function fac2hrInr(paise) {
   return `₹${r.toLocaleString("en-IN")}`;
 }
 
+// ═══════════════════════════════════════════════════════════════════
+// PRODUCTION TO BE DONE — SKU-wise backlog for Hashway + Nothing Studios
+// Data: production_requirements / production_sync_meta (filled by the
+// production-sync edge fn — Hashway hourly via pg_cron + SourceX; Nothing
+// on demand via the Shopify connector). Pending = exact unfulfilled qty;
+// forecast = 7-day velocity × 10.
+// ═══════════════════════════════════════════════════════════════════
+const PTD_SIZES = ["XS", "S", "M", "L", "XL", "XXL", "2XL", "XXXL", "3XL", "4XL", "5XL"];
+function ptdSizeRank(s) {
+  const u = (s || "").toUpperCase().trim();
+  const i = PTD_SIZES.indexOf(u); if (i >= 0) return i;
+  const n = parseInt(u, 10); if (!isNaN(n)) return 100 + n;
+  return 500;
+}
+const ptdNorm = (s) => (s || "").toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
+const ptdForecast = (sold7) => Math.ceil((sold7 || 0) / 7 * 10);
+const ptdInr = (n) => "₹" + Math.round(n || 0).toLocaleString("en-IN");
+function ptdAgo(iso) {
+  if (!iso) return "never";
+  const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
+  if (s < 90) return "just now";
+  const m = Math.round(s / 60); if (m < 90) return m + " min ago";
+  const h = Math.round(m / 60); if (h < 36) return h + " hr ago";
+  return Math.round(h / 24) + " d ago";
+}
+
+function ProductionToBeDone() {
+  const [rows, setRows] = useState(null);
+  const [meta, setMeta] = useState([]);
+  const [err, setErr] = useState(null);
+  const [brand, setBrand] = useState(() => localStorage.getItem("ptd_brand") || "hashway");
+  const [mode, setMode] = useState(() => localStorage.getItem("ptd_mode") || "pending"); // pending | forecast
+  const [q, setQ] = useState("");
+  const [syncing, setSyncing] = useState(false);
+  const [collapsed, setCollapsed] = useState({});
+  useEffect(() => { localStorage.setItem("ptd_brand", brand); }, [brand]);
+  useEffect(() => { localStorage.setItem("ptd_mode", mode); }, [mode]);
+
+  const load = useCallback(async () => {
+    setErr(null);
+    const [r, m] = await Promise.all([
+      supabase.from("production_requirements").select("brand,source,sku,product_id,product_title,variant_title,image_url,pending_qty,sold_7d"),
+      supabase.from("production_sync_meta").select("*"),
+    ]);
+    if (r.error) { setErr(r.error.message); return; }
+    setRows(r.data || []);
+    setMeta(m.data || []);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const products = useMemo(() => {
+    const src = (rows || []).filter((r) => brand === "all" || r.brand === brand);
+    const pmap = new Map();
+    for (const r of src) {
+      const pk = r.brand + "|" + ptdNorm(r.product_title);
+      let p = pmap.get(pk);
+      if (!p) { p = { key: pk, brand: r.brand, title: r.product_title, image: null, sizes: new Map() }; pmap.set(pk, p); }
+      if (!p.image && r.image_url) p.image = r.image_url;
+      if (r.source === "shopify" && r.product_title) p.title = r.product_title; // prefer the canonical Shopify title
+      const sk = ptdNorm(r.variant_title) || "—";
+      let s = p.sizes.get(sk);
+      if (!s) { s = { size: r.variant_title || "—", pending: 0, sold7: 0, sx: 0, shopify: 0 }; p.sizes.set(sk, s); }
+      s.pending += r.pending_qty || 0;
+      s.sold7 += r.sold_7d || 0;
+      if (r.source === "sourcex") s.sx += r.pending_qty || 0; else s.shopify += r.pending_qty || 0;
+    }
+    const needle = q.trim().toLowerCase();
+    let arr = [...pmap.values()].map((p) => {
+      const sizes = [...p.sizes.values()].map((s) => {
+        const fc = ptdForecast(s.sold7);
+        return { ...s, fc, need: mode === "forecast" ? s.pending + fc : s.pending };
+      }).sort((a, b) => ptdSizeRank(a.size) - ptdSizeRank(b.size));
+      const tot = sizes.reduce((t, s) => ({ pending: t.pending + s.pending, sold7: t.sold7 + s.sold7, fc: t.fc + s.fc, sx: t.sx + s.sx, need: t.need + s.need }), { pending: 0, sold7: 0, fc: 0, sx: 0, need: 0 });
+      return { ...p, sizes, tot };
+    });
+    if (needle) arr = arr.filter((p) => p.title.toLowerCase().includes(needle) || p.sizes.some((s) => (s.size || "").toLowerCase().includes(needle)));
+    arr = arr.filter((p) => p.tot.need > 0);
+    arr.sort((a, b) => b.tot.need - a.tot.need || a.title.localeCompare(b.title));
+    return arr;
+  }, [rows, brand, q, mode]);
+
+  const totals = useMemo(() => {
+    const t = { products: products.length, skus: 0, pending: 0, need: 0, fc: 0 };
+    for (const p of products) { t.skus += p.sizes.length; t.pending += p.tot.pending; t.need += p.tot.need; t.fc += p.tot.fc; }
+    return t;
+  }, [products]);
+
+  const mstat = useMemo(() => {
+    const pick = brand === "all" ? meta : meta.filter((m) => m.brand === brand);
+    const open = pick.reduce((s, m) => s + (m.open_orders || 0), 0);
+    const last = pick.map((m) => m.last_sync_at).filter(Boolean).sort().slice(-1)[0];
+    let it = { n: 0, v: 0 }, dl = { n: 0, v: 0 }, hasCod = false, codAsOf = null;
+    for (const m of pick) {
+      const c = m.cod; if (!c) continue; hasCod = true;
+      it.n += c.in_transit_orders || 0; it.v += c.in_transit_value || 0;
+      dl.n += c.delivered_14d_orders || 0; dl.v += c.delivered_14d_value || 0;
+      if (c.as_of && (!codAsOf || c.as_of > codAsOf)) codAsOf = c.as_of;
+    }
+    const nothingMeta = meta.find((m) => m.brand === "nothing");
+    return { open, last, it, dl, hasCod, codAsOf, nothingMeta };
+  }, [meta, brand]);
+
+  const syncNow = async () => {
+    setSyncing(true); setErr(null);
+    try {
+      const { error } = await supabase.functions.invoke("production-sync?brand=hashway", { method: "GET" });
+      if (error) throw error;
+      await load();
+    } catch (e) { setErr(e.message || String(e)); }
+    finally { setSyncing(false); }
+  };
+
+  const brandChip = (b) => <span className={`ptd-brandchip ${b === "hashway" ? "hw" : b === "nothing" ? "ns" : ""}`}>{b === "hashway" ? "Hashway" : b === "nothing" ? "Nothing" : b}</span>;
+
+  return (
+    <div>
+      <PageHeader title="Production To Be Done" sub="SKU-wise backlog · Hashway (Shopify + SourceX) & Nothing Studios · exact unfulfilled counts + 10-day forecast" />
+
+      <div className="filter-bar" style={{ flexWrap: "wrap", alignItems: "flex-end" }}>
+        <div className="ptd-brandtog">
+          <button className={brand === "hashway" ? "on" : ""} onClick={() => setBrand("hashway")}>HASHWAY</button>
+          <button className={brand === "nothing" ? "on" : ""} onClick={() => setBrand("nothing")}>NOTHING</button>
+          <button className={brand === "all" ? "on" : ""} onClick={() => setBrand("all")}>ALL</button>
+        </div>
+        <div className="ptd-modetog">
+          <button className={mode === "pending" ? "on" : ""} onClick={() => setMode("pending")}>PENDING ONLY</button>
+          <button className={mode === "forecast" ? "on" : ""} onClick={() => setMode("forecast")}>+ 10-DAY FORECAST</button>
+        </div>
+        <label className="mono-label" style={{ flex: 1, minWidth: 200, maxWidth: 340 }}>SEARCH
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="product or size…" />
+        </label>
+        <button className="ptd-sync" onClick={syncNow} disabled={syncing} title="Pull the latest unfulfilled orders from Hashway Shopify + SourceX now.">
+          <RefreshCw size={13} className={syncing ? "spin" : ""} /> {syncing ? "SYNCING…" : "SYNC HASHWAY"}
+        </button>
+        <div className="filter-summary"><span>updated {ptdAgo(mstat.last)}</span></div>
+      </div>
+
+      {err && <div className="empty panel" style={{ color: "var(--ink-red)" }}>Error: {err}</div>}
+
+      {brand === "nothing" && (!mstat.nothingMeta || mstat.nothingMeta.status === "no-token") && (
+        <div className="ptd-note">Nothing Studios has no stored Shopify token, so it can't auto-sync. <b>Ask Claude to "sync nothing production"</b> — it pulls the backlog via the Shopify connector (connector must be connected).</div>
+      )}
+
+      <div className="kpi-grid kpi-5" style={{ marginBottom: 16 }}>
+        <KPICard label={mode === "forecast" ? "To produce (incl. 10-day)" : "To produce (pending)"} value={totals.need} unit="pcs" icon={Factory} accent="amber"
+          hint={`${totals.skus} SKUs · ${totals.products} products`} title="Total pieces to produce in the current view." />
+        <KPICard label="Pending now (exact)" value={totals.pending} unit="pcs" icon={Clock} accent="cyan"
+          hint="unfulfilled across open orders" title="Exact unfulfilled quantity across all open, non-cancelled orders (Shopify + SourceX)." />
+        {mode === "forecast" && <KPICard label="Forecast +10 days" value={totals.fc} unit="pcs" icon={TrendingUp} accent="green"
+          hint="7-day velocity × 10" title="Projected demand for the next 10 days, from the last 7 days' sales rate." />}
+        <KPICard label="Open orders" value={mstat.open} unit="orders" icon={ClipboardList} accent="slate"
+          hint="unfulfilled / partial" title="Distinct open orders with something still to fulfil." />
+        <KPICard label="COD in transit" value={mstat.hasCod ? ptdInr(mstat.it.v) : "—"} icon={Truck} accent="slate"
+          hint={mstat.hasCod ? `${mstat.it.n} orders · to collect` : "needs brand sync"} title="COD cash the courier still has to collect (shipped, not yet delivered)." />
+        <KPICard label="COD pending remittance" value={mstat.hasCod ? ptdInr(mstat.dl.v) : "—"} icon={IndianRupee} accent={mstat.dl.v > 0 ? "amber" : "slate"}
+          hint={mstat.hasCod ? `${mstat.dl.n} delivered · last 14 days` : "needs brand sync"} title="COD collected on delivery in the last 14 days, approx. pending remittance from Delhivery. Refine once settlement data is wired." />
+      </div>
+
+      {rows == null && <div className="empty panel" style={{ padding: 40 }}>Loading…</div>}
+
+      {rows != null && products.length === 0 && (
+        <div className="panel ptd-empty">
+          {brand === "nothing" ? "No Nothing Studios backlog synced yet." : "Nothing to produce 🎉 — no open backlog matches this view."}
+        </div>
+      )}
+
+      {products.map((p) => {
+        const open = !collapsed[p.key];
+        return (
+          <div className="ptd-prod" key={p.key}>
+            <div className="ptd-prod-head" onClick={() => setCollapsed((c) => ({ ...c, [p.key]: !c[p.key] }))}>
+              {p.image ? <img className="ptd-thumb" src={p.image} alt="" loading="lazy" />
+                : <div className="ptd-thumb ptd-thumb-ph"><Shirt size={18} /></div>}
+              <div className="ptd-prod-main">
+                <div className="ptd-prod-title">{brand === "all" && brandChip(p.brand)}{p.title}</div>
+                <div className="ptd-prod-sub">{p.sizes.length} size{p.sizes.length === 1 ? "" : "s"} · pending {p.tot.pending}{p.tot.sx > 0 ? ` (incl. ${p.tot.sx} SourceX)` : ""}{mode === "forecast" ? ` · +${p.tot.fc} forecast` : ""}</div>
+              </div>
+              <div className="ptd-prod-need">
+                <b>{p.tot.need}</b>
+                <small>{mode === "forecast" ? "TO PRODUCE" : "PENDING"}</small>
+              </div>
+              <ChevronDown size={16} style={{ color: "var(--text-muted)", transform: open ? "none" : "rotate(-90deg)", transition: "transform .15s", flex: "0 0 auto" }} />
+            </div>
+            {open && (
+              <div className="ptd-sizes">
+                {p.sizes.map((s) => (
+                  <div className="ptd-chip" key={s.size} title={`Pending ${s.pending}${s.sx > 0 ? ` (Shopify ${s.shopify} + SourceX ${s.sx})` : ""} · 7-day sold ${s.sold7} · forecast +${s.fc}`}>
+                    <span className="ptd-chip-size">{s.size}</span>
+                    <span className="ptd-chip-need">{s.need}</span>
+                    <span className="ptd-chip-det">
+                      {mode === "forecast"
+                        ? <>{s.pending}<span className="fc"> +{s.fc}</span></>
+                        : (s.sx > 0 ? <>{s.shopify}<span className="sx"> +{s.sx}sx</span></> : <>&nbsp;</>)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function Hashway2hrFactoryInventory({ profile, isAdmin }) {
   const [rows, setRows] = useState(null);
   const [err, setErr] = useState(null);
@@ -22775,6 +22982,40 @@ html, body { -webkit-tap-highlight-color: transparent; }
   .hw-order__loc, .hw-order__cust, .hw-order__total, .hw-order__status-col, .hw-order__status-edit { font-size: 12px; }
   .hw-order__body { grid-template-columns: 1fr; gap: 14px; }
 }
+
+/* ── Production To Be Done ───────────────────────────────────────── */
+.ptd-note { font-size: 12px; color: var(--text-dim); margin: -4px 0 14px; }
+.ptd-note b { color: var(--ink-amber); }
+.ptd-brandtog, .ptd-modetog { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; align-self: flex-end; }
+.ptd-brandtog button, .ptd-modetog button { padding: 8px 14px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .05em; border: none; background: transparent; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.ptd-brandtog button.on, .ptd-modetog button.on { background: var(--ink-accent); color: #fff; }
+.ptd-sync { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-panel); color: var(--text-dim); font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .05em; cursor: pointer; }
+.ptd-sync:hover { border-color: var(--border-bright); color: var(--text); }
+.ptd-sync:disabled { opacity: .6; cursor: default; }
+.ptd-sync .spin { animation: ptd-spin 1s linear infinite; }
+@keyframes ptd-spin { to { transform: rotate(360deg); } }
+.ptd-prod { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 10px; overflow: hidden; }
+.ptd-prod-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; cursor: pointer; }
+.ptd-prod-head:hover { background: var(--bg-row); }
+.ptd-thumb { width: 42px; height: 42px; border-radius: 8px; object-fit: cover; flex: 0 0 auto; background: var(--bg-elevated); }
+.ptd-thumb-ph { display: flex; align-items: center; justify-content: center; color: var(--text-muted); border: 1px solid var(--border); }
+.ptd-prod-main { flex: 1; min-width: 0; }
+.ptd-prod-title { font-weight: 650; font-size: 13.5px; color: var(--text); line-height: 1.25; }
+.ptd-prod-sub { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .04em; color: var(--text-muted); margin-top: 2px; }
+.ptd-brandchip { display: inline-block; font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: .06em; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-dim); margin-right: 7px; text-transform: uppercase; }
+.ptd-brandchip.hw { color: var(--ink-cyan); border-color: color-mix(in srgb, var(--ink-cyan) 45%, transparent); }
+.ptd-brandchip.ns { color: var(--ink-amber); border-color: color-mix(in srgb, var(--ink-amber) 45%, transparent); }
+.ptd-prod-need { display: flex; flex-direction: column; align-items: flex-end; flex: 0 0 auto; }
+.ptd-prod-need b { font-family: var(--font-mono); font-size: 20px; font-weight: 750; color: var(--ink-amber); line-height: 1; }
+.ptd-prod-need small { font-size: 9.5px; letter-spacing: .06em; color: var(--text-muted); font-family: var(--font-mono); margin-top: 3px; }
+.ptd-sizes { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px 14px 68px; }
+.ptd-chip { display: flex; flex-direction: column; align-items: center; min-width: 58px; padding: 7px 10px 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-row); }
+.ptd-chip-size { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: .06em; color: var(--text-dim); }
+.ptd-chip-need { font-family: var(--font-mono); font-size: 17px; font-weight: 750; color: var(--text); line-height: 1.1; margin-top: 2px; }
+.ptd-chip-det { font-family: var(--font-mono); font-size: 9px; letter-spacing: .02em; color: var(--text-muted); margin-top: 2px; white-space: nowrap; }
+.ptd-chip-det .sx { color: var(--ink-accent); }
+.ptd-chip-det .fc { color: var(--ink-green); }
+.ptd-empty { padding: 40px; text-align: center; color: var(--text-muted); }
 `;
 
 
