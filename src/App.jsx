@@ -17577,6 +17577,24 @@ function ptdSizeRank(s) {
   return 500;
 }
 const ptdNorm = (s) => (s || "").toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
+// derive a garment category from the product name (first match wins)
+const PTD_CATS = [
+  ["Sets", /coord|set of|\bset\b/i],
+  ["Jackets", /jacket/i],
+  ["Hoodies", /hoodie|zip-?up/i],
+  ["Denims", /denim|jean/i],
+  ["Bottoms", /sweatpant|trouser|\bpants?\b|\bshorts?\b|joggers?/i],
+  ["Polos", /polo/i],
+  ["Sweatshirts", /sweatshirt|quarter ?zip|zipper/i],
+  ["Sweaters", /sweater|knit/i],
+  ["Tees", /\btee\b|tees\b|t-?shirt|ringer|henley|waffle/i],
+  ["Shirts", /shirt/i],
+];
+function ptdCategory(title) {
+  const t = title || "";
+  for (const [name, re] of PTD_CATS) if (re.test(t)) return name;
+  return "Other";
+}
 const ptdForecast = (sold7) => Math.ceil((sold7 || 0) / 7 * 10);
 const ptdInr = (n) => "₹" + Math.round(n || 0).toLocaleString("en-IN");
 function ptdAgo(iso) {
@@ -17596,6 +17614,7 @@ function ProductionToBeDone() {
   const [tab, setTab] = useState(() => localStorage.getItem("ptd_tab") || "produce"); // produce | ship
   const [brand, setBrand] = useState(() => localStorage.getItem("ptd_brand") || "hashway");
   const [mode, setMode] = useState(() => localStorage.getItem("ptd_mode") || "pending"); // pending | forecast
+  const [cat, setCat] = useState("all");  // garment category filter
   const [q, setQ] = useState("");
   const [syncing, setSyncing] = useState(false);
   useEffect(() => { localStorage.setItem("ptd_tab", tab); }, [tab]);
@@ -17645,7 +17664,7 @@ function ProductionToBeDone() {
         pending: t.pending + s.pending, sold7: t.sold7 + s.sold7, fc: t.fc + s.fc,
         sx: t.sx + s.sx, stock: t.stock + s.stock, produce: t.produce + s.produce,
       }), { pending: 0, sold7: 0, fc: 0, sx: 0, stock: 0, produce: 0 });
-      return { ...p, sizes, tot };
+      return { ...p, sizes, tot, cat: ptdCategory(p.title) };
     });
     if (needle) arr = arr.filter((p) => p.title.toLowerCase().includes(needle) || p.sizes.some((s) => (s.size || "").toLowerCase().includes(needle)));
     arr = arr.filter((p) => p.tot.produce > 0);
@@ -17653,11 +17672,13 @@ function ProductionToBeDone() {
     return arr;
   }, [rows, brand, q, mode]);
 
+  const shownProducts = useMemo(() => products.filter((p) => cat === "all" || p.cat === cat), [products, cat]);
+
   const totals = useMemo(() => {
-    const t = { products: products.length, skus: 0, pending: 0, stock: 0, produce: 0, fc: 0 };
-    for (const p of products) { t.skus += p.sizes.length; t.pending += p.tot.pending; t.stock += p.tot.stock; t.produce += p.tot.produce; t.fc += p.tot.fc; }
+    const t = { products: shownProducts.length, skus: 0, pending: 0, stock: 0, produce: 0, fc: 0 };
+    for (const p of shownProducts) { t.skus += p.sizes.length; t.pending += p.tot.pending; t.stock += p.tot.stock; t.produce += p.tot.produce; t.fc += p.tot.fc; }
     return t;
-  }, [products]);
+  }, [shownProducts]);
 
   const mstat = useMemo(() => {
     const pick = brand === "all" ? meta : meta.filter((m) => m.brand === brand);
@@ -17676,11 +17697,21 @@ function ProductionToBeDone() {
 
   const shipList = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    let arr = ship.filter((o) => brand === "all" || o.brand === brand);
+    let arr = ship.filter((o) => brand === "all" || o.brand === brand).map((o) => ({ ...o, cat: ptdCategory(o.lines?.[0]?.title) }));
     if (needle) arr = arr.filter((o) => (o.order_name || "").toLowerCase().includes(needle) || (o.lines || []).some((l) => (l.title || "").toLowerCase().includes(needle) || (l.size || "").toLowerCase().includes(needle)));
     return arr;
   }, [ship, brand, q]);
-  const shipTotals = useMemo(() => ({ orders: shipList.length, units: shipList.reduce((t, o) => t + (o.units || 0), 0) }), [shipList]);
+  const shownShip = useMemo(() => shipList.filter((o) => cat === "all" || o.cat === cat), [shipList, cat]);
+  const shipTotals = useMemo(() => ({ orders: shownShip.length, units: shownShip.reduce((t, o) => t + (o.units || 0), 0) }), [shownShip]);
+
+  // category chips for the active view (with counts), + reset cat if it vanishes
+  const catList = useMemo(() => {
+    const src = tab === "ship" ? shipList : products;
+    const m = new Map();
+    for (const it of src) m.set(it.cat, (m.get(it.cat) || 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [tab, products, shipList]);
+  useEffect(() => { if (cat !== "all" && !catList.some(([c]) => c === cat)) setCat("all"); }, [catList, cat]);
 
   const syncNow = async () => {
     setSyncing(true); setErr(null);
@@ -17720,6 +17751,15 @@ function ProductionToBeDone() {
         </button>
         <div className="filter-summary"><span>updated {ptdAgo(mstat.last)}</span></div>
       </div>
+
+      {catList.length > 1 && (
+        <div className="ptd-cats">
+          <button className={cat === "all" ? "on" : ""} onClick={() => setCat("all")}>ALL</button>
+          {catList.map(([c, n]) => (
+            <button key={c} className={cat === c ? "on" : ""} onClick={() => setCat(c)}>{c} <span>{n}</span></button>
+          ))}
+        </div>
+      )}
 
       {err && <div className="empty panel" style={{ color: "var(--ink-red)" }}>Error: {err}</div>}
 
@@ -17792,14 +17832,14 @@ function ProductionToBeDone() {
       {rows == null && <div className="empty panel" style={{ padding: 40 }}>Loading…</div>}
 
       {tab === "ship" && rows != null && (
-        shipList.length === 0 ? (
+        shownShip.length === 0 ? (
           <div className="panel ptd-empty">
             {brand === "nothing" ? "No Nothing Studios orders synced yet — run \"sync nothing production\"." : "No orders can be fully shipped from current rack stock."}
           </div>
         ) : (
           <div className="ptd-list">
             <div className="ptd-lhead"><span className="h-prod">Order</span><span className="h-mid">Items — all in stock</span><span className="h-need">Ship</span></div>
-            {shipList.map((o) => (
+            {shownShip.map((o) => (
               <div className="ptd-row" key={o.brand + o.source + o.order_name}>
                 <div className="ptd-row-title" style={{ flex: "0 0 246px", width: 246 }} title={o.order_name}>
                   <span className={`ptd-brandtag ${o.source === "sourcex" ? "" : o.brand === "hashway" ? "hw" : "ns"}`}>
@@ -17821,16 +17861,16 @@ function ProductionToBeDone() {
         )
       )}
 
-      {tab === "produce" && rows != null && products.length === 0 && (
+      {tab === "produce" && rows != null && shownProducts.length === 0 && (
         <div className="panel ptd-empty">
           {brand === "nothing" ? "No Nothing Studios backlog synced yet." : "Nothing to produce 🎉 — no open backlog matches this view."}
         </div>
       )}
 
-      {tab === "produce" && products.length > 0 && (
+      {tab === "produce" && shownProducts.length > 0 && (
         <div className="ptd-list">
           <div className="ptd-lhead"><span className="h-prod">Product</span><span className="h-mid">To make, by size{mode === "forecast" ? " (incl. forecast)" : ""}</span><span className="h-need">To make</span></div>
-          {products.map((p) => (
+          {shownProducts.map((p) => (
             <div className="ptd-row" key={p.key}>
               {p.image ? <img className="ptd-thumb" src={p.image} alt="" loading="lazy" />
                 : <div className="ptd-thumb ptd-thumb-ph"><Shirt size={14} /></div>}
@@ -23087,6 +23127,12 @@ html, body { -webkit-tap-highlight-color: transparent; }
 .ptd-sync:disabled { opacity: .6; cursor: default; }
 .ptd-sync .spin { animation: ptd-spin 1s linear infinite; }
 @keyframes ptd-spin { to { transform: rotate(360deg); } }
+.ptd-cats { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 14px; }
+.ptd-cats button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 11px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-panel); color: var(--text-dim); font-family: var(--font-mono); font-size: 10.5px; font-weight: 700; letter-spacing: .03em; cursor: pointer; }
+.ptd-cats button:hover { border-color: var(--border-bright); color: var(--text); }
+.ptd-cats button.on { background: var(--ink-accent); border-color: var(--ink-accent); color: #fff; }
+.ptd-cats button span { font-size: 9.5px; font-weight: 700; opacity: .65; }
+
 /* compact stat strip (replaces bulky KPI cards on this page) */
 .ptd-stats { display: flex; flex-wrap: wrap; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 14px; overflow: hidden; }
 .ptd-stat { flex: 1 1 130px; padding: 11px 16px; border-left: 1px solid var(--border-dim); display: flex; flex-direction: column; gap: 3px; }
