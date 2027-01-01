@@ -17728,32 +17728,64 @@ function ProductionToBeDone() {
       )}
 
       {tab === "produce" && (
-        <div className="kpi-grid kpi-5" style={{ marginBottom: 16 }}>
-          <KPICard label={mode === "forecast" ? "To produce (incl. 10-day)" : "To produce"} value={totals.produce} unit="pcs" icon={Factory} accent="amber"
-            hint={`${totals.skus} SKUs · ${totals.products} products`} title="Pieces to actually make = pending (+forecast) minus physical rack stock, per size." />
-          <KPICard label="Pending" value={totals.pending} unit="pcs" icon={Clock} accent="cyan"
-            hint="unfulfilled across open orders" title="Exact unfulfilled quantity across all open, non-cancelled orders (Shopify + SourceX)." />
-          <KPICard label="In stock (racks)" value={totals.stock} unit="pcs" icon={Package} accent="green"
-            hint="physical finished stock" title="Finished pieces on the warehouse racks for these SKUs — netted off before producing." />
-          {mode === "forecast" && <KPICard label="Forecast +10 days" value={totals.fc} unit="pcs" icon={TrendingUp} accent="green"
-            hint="7-day velocity × 10" title="Projected demand for the next 10 days, from the last 7 days' sales rate." />}
-          <KPICard label="Open orders" value={mstat.open} unit="orders" icon={ClipboardList} accent="slate"
-            hint="unfulfilled / partial" title="Distinct open orders with something still to fulfil." />
-          <KPICard label="COD in transit" value={mstat.hasCod ? ptdInr(mstat.it.v) : "—"} icon={Truck} accent="slate"
-            hint={mstat.hasCod ? `${mstat.it.n} orders · to collect` : "needs brand sync"} title="COD cash the courier still has to collect (shipped, not yet delivered)." />
-          <KPICard label="COD pending remittance" value={mstat.hasCod ? ptdInr(mstat.dl.v) : "—"} icon={IndianRupee} accent={mstat.dl.v > 0 ? "amber" : "slate"}
-            hint={mstat.hasCod ? `${mstat.dl.n} delivered · last 14 days` : "needs brand sync"} title="COD collected on delivery in the last 14 days, approx. pending remittance from Delhivery. Refine once settlement data is wired." />
+        <div className="ptd-stats">
+          <div className="ptd-stat" title="Pieces to actually make = pending (+forecast) minus physical rack stock, per size.">
+            <span className="lbl"><Factory size={11} /> {mode === "forecast" ? "To produce · +10d" : "To produce"}</span>
+            <span className="num amber">{totals.produce}<small>pcs</small></span>
+            <span className="sub">{totals.skus} SKUs · {totals.products} products</span>
+          </div>
+          <div className="ptd-stat" title="Exact unfulfilled quantity across all open, non-cancelled orders (Shopify + SourceX).">
+            <span className="lbl"><Clock size={11} /> Pending</span>
+            <span className="num cyan">{totals.pending}<small>pcs</small></span>
+            <span className="sub">unfulfilled open orders</span>
+          </div>
+          <div className="ptd-stat" title="Finished pieces on the warehouse racks for these SKUs — netted off before producing.">
+            <span className="lbl"><Package size={11} /> In stock · racks</span>
+            <span className="num green">{totals.stock}<small>pcs</small></span>
+            <span className="sub">physical finished stock</span>
+          </div>
+          {mode === "forecast" && (
+            <div className="ptd-stat" title="Projected demand for the next 10 days, from the last 7 days' sales rate.">
+              <span className="lbl"><TrendingUp size={11} /> Forecast +10d</span>
+              <span className="num">{totals.fc}<small>pcs</small></span>
+              <span className="sub">7-day velocity × 10</span>
+            </div>
+          )}
+          <div className="ptd-stat" title="Distinct open orders with something still to fulfil.">
+            <span className="lbl"><ClipboardList size={11} /> Open orders</span>
+            <span className="num">{mstat.open}</span>
+            <span className="sub">unfulfilled / partial</span>
+          </div>
+          <div className="ptd-stat" title="COD cash the courier still has to collect (shipped, not yet delivered).">
+            <span className="lbl"><Truck size={11} /> COD in transit</span>
+            <span className="num">{mstat.hasCod ? ptdInr(mstat.it.v) : "—"}</span>
+            <span className="sub">{mstat.hasCod ? `${mstat.it.n} orders · to collect` : "needs brand sync"}</span>
+          </div>
+          <div className="ptd-stat" title="COD collected on delivery in the last 14 days — approx. pending remittance from Delhivery.">
+            <span className="lbl"><IndianRupee size={11} /> COD pending</span>
+            <span className="num">{mstat.hasCod ? ptdInr(mstat.dl.v) : "—"}</span>
+            <span className="sub">{mstat.hasCod ? `${mstat.dl.n} delivered · 14d` : "needs brand sync"}</span>
+          </div>
         </div>
       )}
 
       {tab === "ship" && (
-        <div className="kpi-grid kpi-5" style={{ marginBottom: 16 }}>
-          <KPICard label="Can ship now" value={shipTotals.orders} unit="orders" icon={Truck} accent="green"
-            hint={`${shipTotals.units} pcs · fully in rack stock`} title="Open orders where every item is currently on the racks — ship without producing. Stock allocated oldest-first, so no order double-counts a unit." />
-          <KPICard label="Open orders" value={mstat.open} unit="orders" icon={ClipboardList} accent="slate"
-            hint="unfulfilled / partial" title="All distinct open orders with something still to fulfil." />
-          <KPICard label="Still need production" value={Math.max(0, mstat.open - shipTotals.orders)} unit="orders" icon={Factory} accent="amber"
-            hint="missing ≥1 item in stock" title="Open orders that can't fully ship from current rack stock — at least one item must be produced first." />
+        <div className="ptd-stats">
+          <div className="ptd-stat" title="Open orders where every item is on the racks — ship without producing. Stock allocated oldest-first, so no order double-counts a unit.">
+            <span className="lbl"><Truck size={11} /> Can ship now</span>
+            <span className="num green">{shipTotals.orders}<small>orders</small></span>
+            <span className="sub">{shipTotals.units} pcs · fully in stock</span>
+          </div>
+          <div className="ptd-stat" title="All distinct open orders with something still to fulfil.">
+            <span className="lbl"><ClipboardList size={11} /> Open orders</span>
+            <span className="num">{mstat.open}</span>
+            <span className="sub">unfulfilled / partial</span>
+          </div>
+          <div className="ptd-stat" title="Open orders that can't fully ship from current rack stock — at least one item must be produced first.">
+            <span className="lbl"><Factory size={11} /> Still need production</span>
+            <span className="num amber">{Math.max(0, mstat.open - shipTotals.orders)}</span>
+            <span className="sub">missing ≥1 item in stock</span>
+          </div>
         </div>
       )}
 
@@ -17766,12 +17798,13 @@ function ProductionToBeDone() {
           </div>
         ) : (
           <div className="ptd-list">
+            <div className="ptd-lhead"><span className="h-prod">Order</span><span className="h-mid">Items — all in stock</span><span className="h-need">Ship</span></div>
             {shipList.map((o) => (
               <div className="ptd-row" key={o.brand + o.source + o.order_name}>
-                <span className={`ptd-brandtag ${o.source === "sourcex" ? "" : o.brand === "hashway" ? "hw" : "ns"}`} style={{ flex: "0 0 auto" }}>
-                  {o.source === "sourcex" ? "SX" : o.brand === "hashway" ? "HW" : "NS"}
-                </span>
-                <div className="ptd-row-title" style={{ flex: "0 0 150px", width: 150 }} title={o.order_name}>
+                <div className="ptd-row-title" style={{ flex: "0 0 246px", width: 246 }} title={o.order_name}>
+                  <span className={`ptd-brandtag ${o.source === "sourcex" ? "" : o.brand === "hashway" ? "hw" : "ns"}`}>
+                    {o.source === "sourcex" ? "SX" : o.brand === "hashway" ? "HW" : "NS"}
+                  </span>
                   {o.order_name}<span style={{ color: "var(--text-muted)", fontWeight: 400 }}> · {ptdAgo(o.created_at)}</span>
                 </div>
                 <div className="ptd-row-sizes">
@@ -17781,7 +17814,7 @@ function ProductionToBeDone() {
                     </span>
                   ))}
                 </div>
-                <div className="ptd-row-need"><b style={{ color: "var(--ink-green)" }}>{o.units}</b><small>ship</small></div>
+                <div className="ptd-make ship"><b>{o.units}</b><small>ship</small></div>
               </div>
             ))}
           </div>
@@ -17796,6 +17829,7 @@ function ProductionToBeDone() {
 
       {tab === "produce" && products.length > 0 && (
         <div className="ptd-list">
+          <div className="ptd-lhead"><span className="h-prod">Product</span><span className="h-mid">To make, by size{mode === "forecast" ? " (incl. forecast)" : ""}</span><span className="h-need">To make</span></div>
           {products.map((p) => (
             <div className="ptd-row" key={p.key}>
               {p.image ? <img className="ptd-thumb" src={p.image} alt="" loading="lazy" />
@@ -17812,9 +17846,9 @@ function ProductionToBeDone() {
                   </span>
                 ))}
               </div>
-              <div className="ptd-row-need">
+              <div className="ptd-make" title={`Pending ${p.tot.pending}${mode === "forecast" ? ` · forecast +${p.tot.fc}` : ""} · in stock ${p.tot.stock} → make ${p.tot.produce}`}>
                 <b>{p.tot.produce}</b>
-                <small>{p.tot.stock > 0 ? `${p.tot.pending}${mode === "forecast" ? "+" + p.tot.fc : ""} · ${p.tot.stock} stk` : "to make"}</small>
+                <small>{p.tot.stock > 0 ? `${p.tot.stock} in stk` : "to make"}</small>
               </div>
             </div>
           ))}
@@ -23053,25 +23087,39 @@ html, body { -webkit-tap-highlight-color: transparent; }
 .ptd-sync:disabled { opacity: .6; cursor: default; }
 .ptd-sync .spin { animation: ptd-spin 1s linear infinite; }
 @keyframes ptd-spin { to { transform: rotate(360deg); } }
+/* compact stat strip (replaces bulky KPI cards on this page) */
+.ptd-stats { display: flex; flex-wrap: wrap; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 14px; overflow: hidden; }
+.ptd-stat { flex: 1 1 130px; padding: 11px 16px; border-left: 1px solid var(--border-dim); display: flex; flex-direction: column; gap: 3px; }
+.ptd-stat:first-child { border-left: none; }
+.ptd-stat .lbl { display: flex; align-items: center; gap: 5px; font-family: var(--font-mono); font-size: 9px; font-weight: 700; letter-spacing: .09em; text-transform: uppercase; color: var(--text-muted); }
+.ptd-stat .num { font-family: var(--font-mono); font-size: 22px; font-weight: 750; color: var(--text); line-height: 1; letter-spacing: -.01em; }
+.ptd-stat .num small { font-size: 11px; font-weight: 600; color: var(--text-muted); margin-left: 3px; }
+.ptd-stat .num.amber { color: var(--ink-amber); } .ptd-stat .num.green { color: var(--ink-green); } .ptd-stat .num.cyan { color: var(--ink-cyan); }
+.ptd-stat .sub { font-size: 10px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 .ptd-list { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
-.ptd-row { display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-top: 1px solid var(--border-dim); }
+.ptd-lhead { display: flex; align-items: center; gap: 12px; padding: 7px 16px; border-bottom: 1px solid var(--border); background: var(--bg-row); font-family: var(--font-mono); font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.ptd-lhead .h-prod { flex: 0 0 258px; width: 258px; } .ptd-lhead .h-mid { flex: 1; } .ptd-lhead .h-need { flex: 0 0 66px; text-align: right; }
+.ptd-row { display: flex; align-items: center; gap: 12px; padding: 7px 16px; border-top: 1px solid var(--border-dim); }
 .ptd-row:first-child { border-top: none; }
+.ptd-row:nth-child(even) { background: color-mix(in srgb, var(--bg-row) 55%, transparent); }
 .ptd-row:hover { background: var(--bg-row); }
-.ptd-thumb { width: 28px; height: 28px; border-radius: 6px; object-fit: cover; flex: 0 0 auto; background: var(--bg-elevated); }
+.ptd-thumb { width: 34px; height: 34px; border-radius: 8px; object-fit: cover; flex: 0 0 auto; background: var(--bg-elevated); }
 .ptd-thumb-ph { display: flex; align-items: center; justify-content: center; color: var(--text-muted); border: 1px solid var(--border); }
-.ptd-row-title { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 248px; width: 248px; }
-.ptd-brandtag { font-family: var(--font-mono); font-size: 8.5px; font-weight: 700; letter-spacing: .04em; padding: 1px 4px; border-radius: 3px; border: 1px solid var(--border); margin-right: 6px; }
-.ptd-brandtag.hw { color: var(--ink-cyan); } .ptd-brandtag.ns { color: var(--ink-amber); }
-.ptd-row-sizes { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
-.ptd-sz { font-family: var(--font-mono); font-size: 11px; line-height: 1.5; padding: 1px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-row); color: var(--text); white-space: nowrap; }
-.ptd-sz i { color: var(--text-muted); font-style: normal; margin-right: 4px; }
+.ptd-row-title { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 246px; width: 246px; }
+.ptd-brandtag { display: inline-block; font-family: var(--font-mono); font-size: 8.5px; font-weight: 700; letter-spacing: .04em; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); margin-right: 7px; vertical-align: middle; }
+.ptd-brandtag.hw { color: var(--ink-cyan); border-color: color-mix(in srgb, var(--ink-cyan) 35%, var(--border)); }
+.ptd-brandtag.ns { color: var(--ink-amber); border-color: color-mix(in srgb, var(--ink-amber) 35%, var(--border)); }
+.ptd-row-sizes { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; min-width: 0; }
+.ptd-sz { display: inline-flex; align-items: baseline; gap: 4px; font-family: var(--font-mono); font-size: 11px; line-height: 1.5; padding: 2px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-panel); color: var(--text); white-space: nowrap; }
+.ptd-sz i { color: var(--text-muted); font-style: normal; font-size: 10px; }
 .ptd-sz b { font-weight: 700; }
 .ptd-sz.sx { border-color: color-mix(in srgb, var(--ink-accent) 45%, var(--border)); }
-.ptd-sz.zero { opacity: .45; }
-.ptd-row-need { flex: 0 0 58px; text-align: right; font-family: var(--font-mono); line-height: 1.05; }
-.ptd-row-need b { font-size: 15px; font-weight: 750; color: var(--ink-amber); }
-.ptd-row-need small { display: block; font-size: 8px; letter-spacing: .05em; color: var(--text-muted); }
-.ptd-empty { padding: 40px; text-align: center; color: var(--text-muted); }
+.ptd-make { flex: 0 0 66px; display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+.ptd-make b { font-family: var(--font-mono); font-size: 18px; font-weight: 800; color: var(--ink-amber); line-height: 1; }
+.ptd-make.ship b { color: var(--ink-green); }
+.ptd-make small { font-family: var(--font-mono); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--text-muted); }
+.ptd-empty { padding: 48px; text-align: center; color: var(--text-muted); }
 `;
 
 
