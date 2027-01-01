@@ -1,8 +1,9 @@
 // production-sync — SKU-wise production backlog for Hashway / Nothing Studios.
 // Hashway (automatic, hourly via pg_cron): Shopify unfulfilled line items + SourceX
-// open orders, plus 7-day sales velocity for the 10-day forecast, plus a COD
-// remittance-pending stat from the brand sync. Nothing Studios has no stored
-// token, so it is synced on demand by Claude via the Shopify connector.
+// open orders, minus physical rack stock (refresh_production_rack_stock), plus
+// 7-day sales velocity for the 10-day forecast, plus a COD remittance-pending
+// stat from the brand sync. Nothing Studios has no stored token, so it is synced
+// on demand by Claude via the Shopify connector.
 //   GET ?brand=hashway|nothing&token=<app_config.production_sync_token>
 //   (or an admin Bearer JWT, for the dashboard's manual "sync now")
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -101,7 +102,7 @@ async function sourcexRows() {
   return [...m.values()].filter((a) => a.pending > 0 || a.sold7 > 0).map((a) => ({
     brand: "hashway", source: "sourcex", variant_id: "sx:" + a.product.toLowerCase() + "||" + a.size.toLowerCase(),
     sku: null, product_id: null, product_title: a.product, variant_title: a.size, image_url: null,
-    pending_qty: a.pending, sold_7d: a.sold7, synced_at: nowIso(),
+    pending_qty: a.pending, sold_7d: a.sold7, stock_qty: 0, synced_at: nowIso(),
   }));
 }
 
@@ -171,7 +172,7 @@ async function syncBrand(b: string) {
   const shopRows = [...acc.values()].filter((a) => a.pending > 0 || a.sold7 > 0).map((a) => ({
     brand: b, source: "shopify", variant_id: a.variant_id, sku: a.sku || null, product_id: a.product_id || null,
     product_title: a.product_title, variant_title: a.variant_title, image_url: a.image_url || null,
-    pending_qty: a.pending, sold_7d: a.sold7, synced_at: nowIso(),
+    pending_qty: a.pending, sold_7d: a.sold7, stock_qty: 0, synced_at: nowIso(),
   }));
   const sxRows = B.sourcex ? await sourcexRows() : [];
   const rows = [...shopRows, ...sxRows];
@@ -182,6 +183,8 @@ async function syncBrand(b: string) {
     const { error } = await sb.from("production_requirements").insert(rows.slice(i, i + 500));
     if (error) throw error;
   }
+  // net physical finished stock off the racks (Shopify on-hand is inflated, not used)
+  await sb.rpc("refresh_production_rack_stock");
   const cod = await computeCod(b);
   const complete = r1.complete && r2.complete;
   await meta(b, openOrders.size, complete ? "ok" : "partial",

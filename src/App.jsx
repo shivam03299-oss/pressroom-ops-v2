@@ -17596,14 +17596,13 @@ function ProductionToBeDone() {
   const [mode, setMode] = useState(() => localStorage.getItem("ptd_mode") || "pending"); // pending | forecast
   const [q, setQ] = useState("");
   const [syncing, setSyncing] = useState(false);
-  const [collapsed, setCollapsed] = useState({});
   useEffect(() => { localStorage.setItem("ptd_brand", brand); }, [brand]);
   useEffect(() => { localStorage.setItem("ptd_mode", mode); }, [mode]);
 
   const load = useCallback(async () => {
     setErr(null);
     const [r, m] = await Promise.all([
-      supabase.from("production_requirements").select("brand,source,sku,product_id,product_title,variant_title,image_url,pending_qty,sold_7d"),
+      supabase.from("production_requirements").select("brand,source,sku,product_id,product_title,variant_title,image_url,pending_qty,sold_7d,stock_qty"),
       supabase.from("production_sync_meta").select("*"),
     ]);
     if (r.error) { setErr(r.error.message); return; }
@@ -17623,29 +17622,35 @@ function ProductionToBeDone() {
       if (r.source === "shopify" && r.product_title) p.title = r.product_title; // prefer the canonical Shopify title
       const sk = ptdNorm(r.variant_title) || "—";
       let s = p.sizes.get(sk);
-      if (!s) { s = { size: r.variant_title || "—", pending: 0, sold7: 0, sx: 0, shopify: 0 }; p.sizes.set(sk, s); }
+      if (!s) { s = { size: r.variant_title || "—", pending: 0, sold7: 0, sx: 0, shopify: 0, stock: 0 }; p.sizes.set(sk, s); }
       s.pending += r.pending_qty || 0;
       s.sold7 += r.sold_7d || 0;
+      s.stock += r.stock_qty || 0;            // physical rack stock (lives on the shopify row)
       if (r.source === "sourcex") s.sx += r.pending_qty || 0; else s.shopify += r.pending_qty || 0;
     }
     const needle = q.trim().toLowerCase();
     let arr = [...pmap.values()].map((p) => {
       const sizes = [...p.sizes.values()].map((s) => {
         const fc = ptdForecast(s.sold7);
-        return { ...s, fc, need: mode === "forecast" ? s.pending + fc : s.pending };
+        const need = (mode === "forecast" ? s.pending + fc : s.pending);   // gross demand
+        const produce = Math.max(0, need - s.stock);                       // after netting stock
+        return { ...s, fc, need, produce };
       }).sort((a, b) => ptdSizeRank(a.size) - ptdSizeRank(b.size));
-      const tot = sizes.reduce((t, s) => ({ pending: t.pending + s.pending, sold7: t.sold7 + s.sold7, fc: t.fc + s.fc, sx: t.sx + s.sx, need: t.need + s.need }), { pending: 0, sold7: 0, fc: 0, sx: 0, need: 0 });
+      const tot = sizes.reduce((t, s) => ({
+        pending: t.pending + s.pending, sold7: t.sold7 + s.sold7, fc: t.fc + s.fc,
+        sx: t.sx + s.sx, stock: t.stock + s.stock, produce: t.produce + s.produce,
+      }), { pending: 0, sold7: 0, fc: 0, sx: 0, stock: 0, produce: 0 });
       return { ...p, sizes, tot };
     });
     if (needle) arr = arr.filter((p) => p.title.toLowerCase().includes(needle) || p.sizes.some((s) => (s.size || "").toLowerCase().includes(needle)));
-    arr = arr.filter((p) => p.tot.need > 0);
-    arr.sort((a, b) => b.tot.need - a.tot.need || a.title.localeCompare(b.title));
+    arr = arr.filter((p) => p.tot.produce > 0);
+    arr.sort((a, b) => b.tot.produce - a.tot.produce || a.title.localeCompare(b.title));
     return arr;
   }, [rows, brand, q, mode]);
 
   const totals = useMemo(() => {
-    const t = { products: products.length, skus: 0, pending: 0, need: 0, fc: 0 };
-    for (const p of products) { t.skus += p.sizes.length; t.pending += p.tot.pending; t.need += p.tot.need; t.fc += p.tot.fc; }
+    const t = { products: products.length, skus: 0, pending: 0, stock: 0, produce: 0, fc: 0 };
+    for (const p of products) { t.skus += p.sizes.length; t.pending += p.tot.pending; t.stock += p.tot.stock; t.produce += p.tot.produce; t.fc += p.tot.fc; }
     return t;
   }, [products]);
 
@@ -17674,11 +17679,9 @@ function ProductionToBeDone() {
     finally { setSyncing(false); }
   };
 
-  const brandChip = (b) => <span className={`ptd-brandchip ${b === "hashway" ? "hw" : b === "nothing" ? "ns" : ""}`}>{b === "hashway" ? "Hashway" : b === "nothing" ? "Nothing" : b}</span>;
-
   return (
     <div>
-      <PageHeader title="Production To Be Done" sub="SKU-wise backlog · Hashway (Shopify + SourceX) & Nothing Studios · exact unfulfilled counts + 10-day forecast" />
+      <PageHeader title="Production To Be Done" sub="SKU-wise · Hashway (Shopify + SourceX) & Nothing · pending − rack stock = to make · optional 10-day forecast" />
 
       <div className="filter-bar" style={{ flexWrap: "wrap", alignItems: "flex-end" }}>
         <div className="ptd-brandtog">
@@ -17706,10 +17709,12 @@ function ProductionToBeDone() {
       )}
 
       <div className="kpi-grid kpi-5" style={{ marginBottom: 16 }}>
-        <KPICard label={mode === "forecast" ? "To produce (incl. 10-day)" : "To produce (pending)"} value={totals.need} unit="pcs" icon={Factory} accent="amber"
-          hint={`${totals.skus} SKUs · ${totals.products} products`} title="Total pieces to produce in the current view." />
-        <KPICard label="Pending now (exact)" value={totals.pending} unit="pcs" icon={Clock} accent="cyan"
+        <KPICard label={mode === "forecast" ? "To produce (incl. 10-day)" : "To produce"} value={totals.produce} unit="pcs" icon={Factory} accent="amber"
+          hint={`${totals.skus} SKUs · ${totals.products} products`} title="Pieces to actually make = pending (+forecast) minus physical rack stock, per size." />
+        <KPICard label="Pending" value={totals.pending} unit="pcs" icon={Clock} accent="cyan"
           hint="unfulfilled across open orders" title="Exact unfulfilled quantity across all open, non-cancelled orders (Shopify + SourceX)." />
+        <KPICard label="In stock (racks)" value={totals.stock} unit="pcs" icon={Package} accent="green"
+          hint="physical finished stock" title="Finished pieces on the warehouse racks for these SKUs — netted off before producing." />
         {mode === "forecast" && <KPICard label="Forecast +10 days" value={totals.fc} unit="pcs" icon={TrendingUp} accent="green"
           hint="7-day velocity × 10" title="Projected demand for the next 10 days, from the last 7 days' sales rate." />}
         <KPICard label="Open orders" value={mstat.open} unit="orders" icon={ClipboardList} accent="slate"
@@ -17728,41 +17733,32 @@ function ProductionToBeDone() {
         </div>
       )}
 
-      {products.map((p) => {
-        const open = !collapsed[p.key];
-        return (
-          <div className="ptd-prod" key={p.key}>
-            <div className="ptd-prod-head" onClick={() => setCollapsed((c) => ({ ...c, [p.key]: !c[p.key] }))}>
+      {products.length > 0 && (
+        <div className="ptd-list">
+          {products.map((p) => (
+            <div className="ptd-row" key={p.key}>
               {p.image ? <img className="ptd-thumb" src={p.image} alt="" loading="lazy" />
-                : <div className="ptd-thumb ptd-thumb-ph"><Shirt size={18} /></div>}
-              <div className="ptd-prod-main">
-                <div className="ptd-prod-title">{brand === "all" && brandChip(p.brand)}{p.title}</div>
-                <div className="ptd-prod-sub">{p.sizes.length} size{p.sizes.length === 1 ? "" : "s"} · pending {p.tot.pending}{p.tot.sx > 0 ? ` (incl. ${p.tot.sx} SourceX)` : ""}{mode === "forecast" ? ` · +${p.tot.fc} forecast` : ""}</div>
+                : <div className="ptd-thumb ptd-thumb-ph"><Shirt size={14} /></div>}
+              <div className="ptd-row-title" title={p.title}>
+                {brand === "all" && <span className={`ptd-brandtag ${p.brand === "hashway" ? "hw" : "ns"}`}>{p.brand === "hashway" ? "HW" : "NS"}</span>}
+                {p.title}
               </div>
-              <div className="ptd-prod-need">
-                <b>{p.tot.need}</b>
-                <small>{mode === "forecast" ? "TO PRODUCE" : "PENDING"}</small>
-              </div>
-              <ChevronDown size={16} style={{ color: "var(--text-muted)", transform: open ? "none" : "rotate(-90deg)", transition: "transform .15s", flex: "0 0 auto" }} />
-            </div>
-            {open && (
-              <div className="ptd-sizes">
-                {p.sizes.map((s) => (
-                  <div className="ptd-chip" key={s.size} title={`Pending ${s.pending}${s.sx > 0 ? ` (Shopify ${s.shopify} + SourceX ${s.sx})` : ""} · 7-day sold ${s.sold7} · forecast +${s.fc}`}>
-                    <span className="ptd-chip-size">{s.size}</span>
-                    <span className="ptd-chip-need">{s.need}</span>
-                    <span className="ptd-chip-det">
-                      {mode === "forecast"
-                        ? <>{s.pending}<span className="fc"> +{s.fc}</span></>
-                        : (s.sx > 0 ? <>{s.shopify}<span className="sx"> +{s.sx}sx</span></> : <>&nbsp;</>)}
-                    </span>
-                  </div>
+              <div className="ptd-row-sizes">
+                {p.sizes.filter((s) => s.produce > 0).map((s) => (
+                  <span className={`ptd-sz${s.sx > 0 ? " sx" : ""}`} key={s.size}
+                    title={`Pending ${s.pending}${s.sx > 0 ? ` (Shopify ${s.shopify} + SourceX ${s.sx})` : ""}${s.stock > 0 ? ` · in stock ${s.stock}` : ""}${mode === "forecast" ? ` · forecast +${s.fc}` : ""} → make ${s.produce}`}>
+                    <i>{s.size}</i><b>{s.produce}</b>{s.stock > 0 ? <span style={{ color: "var(--ink-green)" }}> ·{s.stock}</span> : null}
+                  </span>
                 ))}
               </div>
-            )}
-          </div>
-        );
-      })}
+              <div className="ptd-row-need">
+                <b>{p.tot.produce}</b>
+                <small>{p.tot.stock > 0 ? `${p.tot.pending}${mode === "forecast" ? "+" + p.tot.fc : ""} · ${p.tot.stock} stk` : "to make"}</small>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -22994,27 +22990,24 @@ html, body { -webkit-tap-highlight-color: transparent; }
 .ptd-sync:disabled { opacity: .6; cursor: default; }
 .ptd-sync .spin { animation: ptd-spin 1s linear infinite; }
 @keyframes ptd-spin { to { transform: rotate(360deg); } }
-.ptd-prod { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 10px; overflow: hidden; }
-.ptd-prod-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px; cursor: pointer; }
-.ptd-prod-head:hover { background: var(--bg-row); }
-.ptd-thumb { width: 42px; height: 42px; border-radius: 8px; object-fit: cover; flex: 0 0 auto; background: var(--bg-elevated); }
+.ptd-list { background: var(--bg-panel); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+.ptd-row { display: flex; align-items: center; gap: 10px; padding: 5px 12px; border-top: 1px solid var(--border-dim); }
+.ptd-row:first-child { border-top: none; }
+.ptd-row:hover { background: var(--bg-row); }
+.ptd-thumb { width: 28px; height: 28px; border-radius: 6px; object-fit: cover; flex: 0 0 auto; background: var(--bg-elevated); }
 .ptd-thumb-ph { display: flex; align-items: center; justify-content: center; color: var(--text-muted); border: 1px solid var(--border); }
-.ptd-prod-main { flex: 1; min-width: 0; }
-.ptd-prod-title { font-weight: 650; font-size: 13.5px; color: var(--text); line-height: 1.25; }
-.ptd-prod-sub { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .04em; color: var(--text-muted); margin-top: 2px; }
-.ptd-brandchip { display: inline-block; font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: .06em; padding: 1px 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-dim); margin-right: 7px; text-transform: uppercase; }
-.ptd-brandchip.hw { color: var(--ink-cyan); border-color: color-mix(in srgb, var(--ink-cyan) 45%, transparent); }
-.ptd-brandchip.ns { color: var(--ink-amber); border-color: color-mix(in srgb, var(--ink-amber) 45%, transparent); }
-.ptd-prod-need { display: flex; flex-direction: column; align-items: flex-end; flex: 0 0 auto; }
-.ptd-prod-need b { font-family: var(--font-mono); font-size: 20px; font-weight: 750; color: var(--ink-amber); line-height: 1; }
-.ptd-prod-need small { font-size: 9.5px; letter-spacing: .06em; color: var(--text-muted); font-family: var(--font-mono); margin-top: 3px; }
-.ptd-sizes { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px 14px 68px; }
-.ptd-chip { display: flex; flex-direction: column; align-items: center; min-width: 58px; padding: 7px 10px 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-row); }
-.ptd-chip-size { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: .06em; color: var(--text-dim); }
-.ptd-chip-need { font-family: var(--font-mono); font-size: 17px; font-weight: 750; color: var(--text); line-height: 1.1; margin-top: 2px; }
-.ptd-chip-det { font-family: var(--font-mono); font-size: 9px; letter-spacing: .02em; color: var(--text-muted); margin-top: 2px; white-space: nowrap; }
-.ptd-chip-det .sx { color: var(--ink-accent); }
-.ptd-chip-det .fc { color: var(--ink-green); }
+.ptd-row-title { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 248px; width: 248px; }
+.ptd-brandtag { font-family: var(--font-mono); font-size: 8.5px; font-weight: 700; letter-spacing: .04em; padding: 1px 4px; border-radius: 3px; border: 1px solid var(--border); margin-right: 6px; }
+.ptd-brandtag.hw { color: var(--ink-cyan); } .ptd-brandtag.ns { color: var(--ink-amber); }
+.ptd-row-sizes { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
+.ptd-sz { font-family: var(--font-mono); font-size: 11px; line-height: 1.5; padding: 1px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-row); color: var(--text); white-space: nowrap; }
+.ptd-sz i { color: var(--text-muted); font-style: normal; margin-right: 4px; }
+.ptd-sz b { font-weight: 700; }
+.ptd-sz.sx { border-color: color-mix(in srgb, var(--ink-accent) 45%, var(--border)); }
+.ptd-sz.zero { opacity: .45; }
+.ptd-row-need { flex: 0 0 58px; text-align: right; font-family: var(--font-mono); line-height: 1.05; }
+.ptd-row-need b { font-size: 15px; font-weight: 750; color: var(--ink-amber); }
+.ptd-row-need small { display: block; font-size: 8px; letter-spacing: .05em; color: var(--text-muted); }
 .ptd-empty { padding: 40px; text-align: center; color: var(--text-muted); }
 `;
 
