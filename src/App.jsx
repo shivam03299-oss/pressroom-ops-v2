@@ -1469,7 +1469,7 @@ function AuthenticatedApp({ profile, userEmail }) {
     attendance:   <Attendance   data={data} update={update} refresh={refresh} profile={profile} isAdmin={isAdmin} range={range} />,
     production:   <Production   data={data} update={update} refresh={refresh} profile={profile} isAdmin={isAdmin} range={range} />,
     prodlog:      <ProductionLog profile={profile} isAdmin={isAdmin} />,
-    tobeproduced: isAdmin ? <ProductionToBeDone /> : <div className="empty panel">Access denied.</div>,
+    tobeproduced: (isAdmin || ["w9"].includes(profile?.worker_id)) ? <ProductionToBeDone isAdmin={isAdmin} /> : <div className="empty panel">Access denied.</div>,
     orders:       (
       <div>
         <PageHeader title="Orders" sub="client label-upload orders · production → pack → dispatch" />
@@ -1610,7 +1610,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     { id: "rtoinventory", label: "RTO Inventory",  icon: Package,         admin: true  },
     { id: "codremit",   label: "COD Remittance",  icon: Send,            admin: true  },
     { id: "prodlog",    label: "Production Log",  icon: Printer,         admin: false },
-    { id: "tobeproduced", label: "Production To Be Done", icon: Factory, admin: true  },
+    { id: "tobeproduced", label: "Production To Be Done", icon: Factory, prodStaff: true },
     { id: "support",    label: "Support Tickets", icon: MessageSquare,   enquiryStaff: true },
     { id: "clients",    label: "Clients",         icon: Users,           admin: true  },
     { id: "connectstore", label: "Connect Store", icon: ExternalLink,    admin: true  },
@@ -1642,6 +1642,8 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     if (n.enquiryStaff && !isAdmin && !["w11"].includes(profile?.worker_id)) return false;
     // Hashway confirmation queue: admin (Shivam) + the two call workers only.
     if (n.hashwayCall && !isAdmin && !["w6"].includes(profile?.worker_id)) return false;
+    // Production To Be Done: admins + factory supervisor (Nitin/w9).
+    if (n.prodStaff && !isAdmin && !["w9"].includes(profile?.worker_id)) return false;
     return true;
   });
   return (
@@ -17606,7 +17608,7 @@ function ptdAgo(iso) {
   return Math.round(h / 24) + " d ago";
 }
 
-function ProductionToBeDone() {
+function ProductionToBeDone({ isAdmin }) {
   const [rows, setRows] = useState(null);
   const [ship, setShip] = useState([]);
   const [meta, setMeta] = useState([]);
@@ -17755,9 +17757,11 @@ function ProductionToBeDone() {
         <label className="mono-label" style={{ flex: 1, minWidth: 180, maxWidth: 320 }}>SEARCH
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tab === "ship" ? "order or product…" : "product or size…"} />
         </label>
-        <button className="ptd-sync" onClick={syncNow} disabled={syncing} title="Pull the latest unfulfilled orders from Hashway Shopify + SourceX now.">
-          <RefreshCw size={13} className={syncing ? "spin" : ""} /> {syncing ? "SYNCING…" : "SYNC HASHWAY"}
-        </button>
+        {isAdmin && (
+          <button className="ptd-sync" onClick={syncNow} disabled={syncing} title="Pull the latest unfulfilled orders from Hashway Shopify + SourceX now.">
+            <RefreshCw size={13} className={syncing ? "spin" : ""} /> {syncing ? "SYNCING…" : "SYNC HASHWAY"}
+          </button>
+        )}
         <div className="filter-summary"><span>updated {ptdAgo(mstat.last)}</span></div>
       </div>
 
