@@ -17673,6 +17673,11 @@ function ProductionToBeDone() {
   }, [rows, brand, q, mode]);
 
   const shownProducts = useMemo(() => products.filter((p) => cat === "all" || p.cat === cat), [products, cat]);
+  const sizeCols = useMemo(() => {
+    const set = new Set();
+    for (const p of shownProducts) for (const s of p.sizes) if (s.produce > 0) set.add(s.size);
+    return [...set].sort((a, b) => ptdSizeRank(a) - ptdSizeRank(b));
+  }, [shownProducts]);
 
   const totals = useMemo(() => {
     const t = { products: shownProducts.length, skus: 0, pending: 0, stock: 0, produce: 0, fc: 0 };
@@ -17868,30 +17873,46 @@ function ProductionToBeDone() {
       )}
 
       {tab === "produce" && shownProducts.length > 0 && (
-        <div className="ptd-list">
-          <div className="ptd-lhead"><span className="h-prod">Product</span><span className="h-mid">To make, by size{mode === "forecast" ? " (incl. forecast)" : ""}</span><span className="h-need">To make</span></div>
-          {shownProducts.map((p) => (
-            <div className="ptd-row" key={p.key}>
-              {p.image ? <img className="ptd-thumb" src={p.image} alt="" loading="lazy" />
-                : <div className="ptd-thumb ptd-thumb-ph"><Shirt size={14} /></div>}
-              <div className="ptd-row-title" title={p.title}>
-                {brand === "all" && <span className={`ptd-brandtag ${p.brand === "hashway" ? "hw" : "ns"}`}>{p.brand === "hashway" ? "HW" : "NS"}</span>}
-                {p.title}
-              </div>
-              <div className="ptd-row-sizes">
-                {p.sizes.filter((s) => s.produce > 0).map((s) => (
-                  <span className={`ptd-sz${s.sx > 0 ? " sx" : ""}`} key={s.size}
-                    title={`Pending ${s.pending}${s.sx > 0 ? ` (Shopify ${s.shopify} + SourceX ${s.sx})` : ""}${s.stock > 0 ? ` · in stock ${s.stock}` : ""}${mode === "forecast" ? ` · forecast +${s.fc}` : ""} → make ${s.produce}`}>
-                    <i>{s.size}</i><b>{s.produce}</b>{s.stock > 0 ? <span style={{ color: "var(--ink-green)" }}> ·{s.stock}</span> : null}
-                  </span>
-                ))}
-              </div>
-              <div className="ptd-make" title={`Pending ${p.tot.pending}${mode === "forecast" ? ` · forecast +${p.tot.fc}` : ""} · in stock ${p.tot.stock} → make ${p.tot.produce}`}>
-                <b>{p.tot.produce}</b>
-                <small>{p.tot.stock > 0 ? `${p.tot.stock} in stk` : "to make"}</small>
-              </div>
-            </div>
-          ))}
+        <div className="ptd-tablewrap">
+          <table className="ptd-table">
+            <thead>
+              <tr>
+                <th className="c-prod">Product</th>
+                {sizeCols.map((sz) => <th className="c-size" key={sz}>{sz}</th>)}
+                <th className="c-make">To make</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shownProducts.map((p) => {
+                const byId = {}; for (const s of p.sizes) byId[s.size] = s;
+                return (
+                  <tr key={p.key}>
+                    <td className="c-prod">
+                      <div className="ptd-prodcell">
+                        {p.image ? <img src={p.image} alt="" loading="lazy" />
+                          : <div className="ptd-prodcell-ph"><Shirt size={14} /></div>}
+                        <div>
+                          <div className="nm">{brand === "all" && <span className={`ptd-brandtag ${p.brand === "hashway" ? "hw" : "ns"}`}>{p.brand === "hashway" ? "HW" : "NS"}</span>}{p.title}</div>
+                          <div className="sub">{p.tot.stock > 0 ? `pending ${p.tot.pending} · ${p.tot.stock} in stock` : `pending ${p.tot.pending}`}{mode === "forecast" ? ` · +${p.tot.fc} forecast` : ""}</div>
+                        </div>
+                      </div>
+                    </td>
+                    {sizeCols.map((sz) => {
+                      const s = byId[sz];
+                      const make = s ? s.produce : 0;
+                      return (
+                        <td className={`c-size${make > 0 ? "" : " empty"}`} key={sz}
+                          title={s && make > 0 ? `${sz}: pending ${s.pending}${s.stock > 0 ? ` · stock ${s.stock}` : ""}${mode === "forecast" ? ` · forecast +${s.fc}` : ""} → make ${make}` : ""}>
+                          {make > 0 ? <><b>{make}</b>{s.stock > 0 ? <span className="st">{s.stock} stk</span> : null}</> : "·"}
+                        </td>
+                      );
+                    })}
+                    <td className="c-make"><b>{p.tot.produce}</b></td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </div>
@@ -23166,6 +23187,28 @@ html, body { -webkit-tap-highlight-color: transparent; }
 .ptd-make.ship b { color: var(--ink-green); }
 .ptd-make small { font-family: var(--font-mono); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--text-muted); }
 .ptd-empty { padding: 48px; text-align: center; color: var(--text-muted); }
+
+/* excel-style grid for To Produce */
+.ptd-tablewrap { border: 1px solid var(--border); border-radius: 12px; overflow-x: auto; background: var(--bg-panel); }
+.ptd-table { border-collapse: collapse; width: 100%; font-size: 12px; }
+.ptd-table th, .ptd-table td { border-right: 1px solid var(--border-dim); border-bottom: 1px solid var(--border-dim); padding: 6px 10px; vertical-align: middle; }
+.ptd-table thead th { background: var(--bg-row); font-family: var(--font-mono); font-size: 9px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--text-muted); white-space: nowrap; }
+.ptd-table tbody tr:hover { background: var(--bg-row); }
+.ptd-table .c-prod { text-align: left; min-width: 300px; position: sticky; left: 0; background: var(--bg-panel); }
+.ptd-table thead .c-prod { background: var(--bg-row); z-index: 1; }
+.ptd-table tbody tr:hover .c-prod { background: var(--bg-row); }
+.ptd-table .c-size { text-align: center; width: 52px; min-width: 52px; font-family: var(--font-mono); }
+.ptd-table td.c-size b { font-weight: 700; font-size: 13px; color: var(--text); }
+.ptd-table td.c-size .st { display: block; font-size: 8px; font-weight: 600; color: var(--ink-green); margin-top: 1px; }
+.ptd-table td.c-size.empty { color: var(--border-bright); }
+.ptd-table .c-make { text-align: center; width: 70px; min-width: 70px; }
+.ptd-table td.c-make b { font-family: var(--font-mono); font-size: 16px; font-weight: 800; color: var(--ink-amber); }
+.ptd-table th.c-size, .ptd-table th.c-make { text-align: center; }
+.ptd-prodcell { display: flex; align-items: center; gap: 10px; }
+.ptd-prodcell img { width: 30px; height: 30px; border-radius: 6px; object-fit: cover; flex: 0 0 auto; background: var(--bg-elevated); }
+.ptd-prodcell-ph { width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--text-muted); flex: 0 0 auto; }
+.ptd-prodcell .nm { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.3; }
+.ptd-prodcell .sub { font-size: 10px; color: var(--text-muted); margin-top: 1px; }
 `;
 
 
