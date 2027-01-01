@@ -3596,6 +3596,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
   const [showBackdated, setShowBackdated] = useState(false);
   const [filterClient, setFilterClient] = useState("all");
   const [prefill, setPrefill] = useState(null);   // vendor-sheet import → pre-fills NewOrderModal
+  const [productQuery, setProductQuery] = useState("");   // product-name search → pending pcs per lot
 
   // Import a Culture Circle vendor sheet (the "Style pivot" tab) as a new order:
   // parse product + sizes + design link per row, then open NEW ORDER pre-filled.
@@ -3620,9 +3621,46 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
     }
   };
 
-  const orders = data.orders
+  const ordersInView = data.orders
     .filter(o => filterClient === "all" || o.client === filterClient)
     .filter(o => inRange(o.date, dateRange));
+
+  // Product search: every word typed must appear in the product name (any order,
+  // case-insensitive). Returns one row per product with the lots it sits in and
+  // what's still pending there, size-wise — pending lots first.
+  const pq = productQuery.trim().toLowerCase();
+  const productHits = useMemo(() => {
+    if (pq.length < 2) return null;
+    const words = pq.split(/\s+/).filter(Boolean);
+    const byProduct = new Map();
+    for (const o of ordersInView) {
+      for (const it of (o.items || [])) {
+        const name = String(it.product || "").trim();
+        const low = name.toLowerCase();
+        if (!words.every(w => low.includes(w))) continue;
+        const sizes = it.sizes || {}, printed = it.printed || {};
+        const pend = {}; let ordered = 0, done = 0, pending = 0;
+        for (const [k, v] of Object.entries(sizes)) {
+          const q = Number(v) || 0, pr = Math.min(Number(printed[k]) || 0, q);
+          ordered += q; done += pr;
+          if (q - pr > 0) { pend[k] = q - pr; pending += q - pr; }
+        }
+        if (!ordered) continue;
+        const key = low;
+        if (!byProduct.has(key)) byProduct.set(key, { name, link: it.design_link || "", pending: 0, ordered: 0, printed: 0, lots: [] });
+        const g = byProduct.get(key);
+        g.pending += pending; g.ordered += ordered; g.printed += done;
+        if (!g.link && it.design_link) g.link = it.design_link;
+        g.lots.push({ id: o.id, title: o.title || "", date: o.date, pend, pending, ordered, printed: done });
+      }
+    }
+    const list = [...byProduct.values()];
+    for (const g of list) g.lots.sort((a, b) => (b.pending > 0) - (a.pending > 0) || String(a.date).localeCompare(String(b.date)));
+    list.sort((a, b) => b.pending - a.pending || a.name.localeCompare(b.name));
+    return list;
+  }, [pq, ordersInView]);
+  const hitOrderIds = useMemo(() => productHits ? new Set(productHits.flatMap(g => g.lots.map(l => l.id))) : null, [productHits]);
+  const orders = hitOrderIds ? ordersInView.filter(o => hitOrderIds.has(o.id)) : ordersInView;
 
   // Cycle-scoped stats:
   // ORDERED  = total tees billed via invoices issued in this cycle (sum of meta.lines[].qty)
@@ -3632,7 +3670,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
     .filter(inv => inRange(inv.issueDate, dateRange))
     .filter(inv => filterClient === "all" || inv.client === filterClient)
     .reduce((s, inv) => s + ((inv.meta?.lines || []).reduce((ss, l) => ss + (Number(l.qty) || 0), 0)), 0);
-  const cyclePrinted = orders.reduce((s, o) => s + o.items.reduce((ss, it) => ss + Object.values(it.printed || {}).reduce((a,b) => a+b, 0), 0), 0);
+  const cyclePrinted = ordersInView.reduce((s, o) => s + o.items.reduce((ss, it) => ss + Object.values(it.printed || {}).reduce((a,b) => a+b, 0), 0), 0);
   const cyclePending = Math.max(0, cycleOrdered - cyclePrinted);
 
   // Culture Circle print wallet — billed on pieces LOGGED as printed, across CC
@@ -3921,14 +3959,69 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
         </div>
       </div>
 
-      <div className="filter-bar">
+      <div className="filter-bar" style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
         <div className="chip-group">
           <button className={`chip ${filterClient === "all" ? "on" : ""}`} onClick={() => setFilterClient("all")}>ALL</button>
           {CLIENTS.map(c => (
             <button key={c} className={`chip ${filterClient === c ? "on" : ""}`} onClick={() => setFilterClient(c)}>{c.toUpperCase()}</button>
           ))}
         </div>
+        <div style={{ position: "relative", flex: "1 1 280px", maxWidth: 460, marginLeft: "auto" }}>
+          <input
+            type="search"
+            value={productQuery}
+            onChange={e => setProductQuery(e.target.value)}
+            placeholder="Search product name — see pending pcs by lot"
+            aria-label="Search product name"
+            style={{ width: "100%", padding: "9px 12px", border: "1px solid var(--border)", borderRadius: 6, fontSize: 13, background: "var(--surface, #fff)", color: "var(--text)" }}
+          />
+        </div>
       </div>
+
+      {productHits && (
+        <div className="panel" style={{ padding: 0, marginBottom: 14, overflow: "hidden" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "12px 16px", borderBottom: "1px solid var(--border)" }}>
+            <div style={{ fontSize: 11, letterSpacing: "0.1em", fontWeight: 700, textTransform: "uppercase" }}>
+              {productHits.length} product{productHits.length === 1 ? "" : "s"} match "{productQuery.trim()}"
+            </div>
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              Pending <b style={{ color: "var(--orange, #e8590c)" }}>{productHits.reduce((s, g) => s + g.pending, 0).toLocaleString("en-IN")} pcs</b>
+              {" · "}printed {productHits.reduce((s, g) => s + g.printed, 0).toLocaleString("en-IN")} of {productHits.reduce((s, g) => s + g.ordered, 0).toLocaleString("en-IN")}
+            </div>
+          </div>
+          {productHits.length === 0 && <div style={{ padding: 16, fontSize: 13, color: "var(--text-muted)" }}>No product with that name in the selected dates / client.</div>}
+          <div style={{ maxHeight: 460, overflowY: "auto" }}>
+            {productHits.map(g => (
+              <div key={g.name} style={{ padding: "12px 16px", borderBottom: "1px solid var(--border)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "baseline" }}>
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>
+                    {g.name}
+                    {g.link && <a href={g.link} target="_blank" rel="noreferrer" style={{ marginLeft: 8, fontSize: 11, fontWeight: 600 }}>design ↗</a>}
+                  </div>
+                  <div style={{ fontSize: 13, whiteSpace: "nowrap" }}>
+                    <b style={{ color: g.pending ? "var(--orange, #e8590c)" : "var(--green, #2b8a3e)" }}>{g.pending ? `${g.pending} pending` : "all printed"}</b>
+                    <span style={{ color: "var(--text-muted)", fontSize: 11 }}> · {g.printed}/{g.ordered}</span>
+                  </div>
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "minmax(120px,auto) 1fr auto", gap: "4px 14px", marginTop: 8, fontSize: 12 }}>
+                  {g.lots.map(l => (
+                    <React.Fragment key={l.id}>
+                      <div style={{ fontWeight: 600, color: l.pending ? "var(--text)" : "var(--text-muted)" }} title={l.title}>{l.id}</div>
+                      <div style={{ color: l.pending ? "var(--text)" : "var(--text-muted)" }}>
+                        {l.pending
+                          ? Object.entries(l.pend).sort((a, b) => SIZES.indexOf(a[0]) - SIZES.indexOf(b[0])).map(([k, v]) => `${k} ${v}`).join(" · ")
+                          : "done"}
+                        <span style={{ color: "var(--text-muted)", marginLeft: 8, fontSize: 11 }}>{String(l.date || "").slice(0, 10)}</span>
+                      </div>
+                      <div style={{ textAlign: "right", fontWeight: 700, color: l.pending ? "var(--orange, #e8590c)" : "var(--text-muted)" }}>{l.pending || "—"}</div>
+                    </React.Fragment>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="order-list">
         {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)} onToggleSentCc={() => toggleSentCc(o)} onToggleDispatchedBadli={() => toggleDispatchedBadli(o)} onRepeatExport={() => exportRepeatSkus(o)} onNewExport={() => exportNewSkus(o)}/>)}
