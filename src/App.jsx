@@ -3978,50 +3978,7 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
         </div>
       </div>
 
-      {productHits && (
-        <div className="panel" style={{ padding: 0, marginBottom: 14, overflow: "hidden" }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "12px 16px", borderBottom: "1px solid var(--border)" }}>
-            <div style={{ fontSize: 11, letterSpacing: "0.1em", fontWeight: 700, textTransform: "uppercase" }}>
-              {productHits.length} product{productHits.length === 1 ? "" : "s"} match "{productQuery.trim()}"
-            </div>
-            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              Pending <b style={{ color: "var(--orange, #e8590c)" }}>{productHits.reduce((s, g) => s + g.pending, 0).toLocaleString("en-IN")} pcs</b>
-              {" · "}printed {productHits.reduce((s, g) => s + g.printed, 0).toLocaleString("en-IN")} of {productHits.reduce((s, g) => s + g.ordered, 0).toLocaleString("en-IN")}
-            </div>
-          </div>
-          {productHits.length === 0 && <div style={{ padding: 16, fontSize: 13, color: "var(--text-muted)" }}>No product with that name in the selected dates / client.</div>}
-          <div style={{ maxHeight: 460, overflowY: "auto" }}>
-            {productHits.map(g => (
-              <div key={g.name} style={{ padding: "12px 16px", borderBottom: "1px solid var(--border)" }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "baseline" }}>
-                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>
-                    {g.name}
-                    {g.link && <a href={g.link} target="_blank" rel="noreferrer" style={{ marginLeft: 8, fontSize: 11, fontWeight: 600 }}>design ↗</a>}
-                  </div>
-                  <div style={{ fontSize: 13, whiteSpace: "nowrap" }}>
-                    <b style={{ color: g.pending ? "var(--orange, #e8590c)" : "var(--green, #2b8a3e)" }}>{g.pending ? `${g.pending} pending` : "all printed"}</b>
-                    <span style={{ color: "var(--text-muted)", fontSize: 11 }}> · {g.printed}/{g.ordered}</span>
-                  </div>
-                </div>
-                <div style={{ display: "grid", gridTemplateColumns: "minmax(120px,auto) 1fr auto", gap: "4px 14px", marginTop: 8, fontSize: 12 }}>
-                  {g.lots.map(l => (
-                    <React.Fragment key={l.id}>
-                      <div style={{ fontWeight: 600, color: l.pending ? "var(--text)" : "var(--text-muted)" }} title={l.title}>{l.id}</div>
-                      <div style={{ color: l.pending ? "var(--text)" : "var(--text-muted)" }}>
-                        {l.pending
-                          ? Object.entries(l.pend).sort((a, b) => SIZES.indexOf(a[0]) - SIZES.indexOf(b[0])).map(([k, v]) => `${k} ${v}`).join(" · ")
-                          : "done"}
-                        <span style={{ color: "var(--text-muted)", marginLeft: 8, fontSize: 11 }}>{String(l.date || "").slice(0, 10)}</span>
-                      </div>
-                      <div style={{ textAlign: "right", fontWeight: 700, color: l.pending ? "var(--orange, #e8590c)" : "var(--text-muted)" }}>{l.pending || "—"}</div>
-                    </React.Fragment>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {productHits && <ProductSearchResults hits={productHits} query={productQuery.trim()} />}
 
       <div className="order-list">
         {orders.map(o => <OrderCard key={o.id} order={o} onDone={() => markDone(o.id)} onDelete={() => remove(o.id)} onLog={(items) => logProduction(o.id, items)} onDtf={() => handleDtf(o)} isAdmin={isAdmin} onTogglePod={() => togglePod(o)} onToggleSentCc={() => toggleSentCc(o)} onToggleDispatchedBadli={() => toggleDispatchedBadli(o)} onRepeatExport={() => exportRepeatSkus(o)} onNewExport={() => exportNewSkus(o)}/>)}
@@ -4030,6 +3987,105 @@ function Orders({ data, update, refresh, isAdmin, range, embedded, hideHeader, p
 
       {showNew && <NewOrderModal initial={prefill} onClose={() => { setShowNew(false); setPrefill(null); }} onSubmit={add} dtfStock={data.warehouse.filter(w => w.kind === "dtf")}/>}
       {showBackdated && <BackdatedOrderModal onClose={() => setShowBackdated(false)} onSubmit={addBackdated}/>}
+    </div>
+  );
+}
+
+// Product-name search results on Internal Print Orders: one card per product,
+// a size-column table of the lots where it is STILL PENDING, and the lots where
+// it's fully printed folded into a single expandable line.
+function ProductSearchResults({ hits, query }) {
+  const [openDone, setOpenDone] = useState({});
+  const [showAll, setShowAll] = useState(false);
+  const pending = hits.filter(g => g.pending > 0);
+  const done = hits.filter(g => g.pending === 0);
+  const list = showAll ? pending : pending.slice(0, 8);
+  const totPend = pending.reduce((s, g) => s + g.pending, 0);
+  const lotCode = (id) => String(id).replace(/^ORD-CU-/, "").replace(/^ORD-CC-BATCH-/, "Batch ");
+  const fmtDate = (d) => { const t = new Date(String(d).slice(0, 10)); return isNaN(t) ? "" : t.toLocaleDateString("en-IN", { day: "numeric", month: "short" }); };
+  const cell = { padding: "6px 8px", borderBottom: "1px solid var(--border)", fontSize: 12.5 };
+  const num = { ...cell, textAlign: "center", fontVariantNumeric: "tabular-nums" };
+  return (
+    <div className="panel" style={{ padding: 0, marginBottom: 14, overflow: "hidden" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, padding: "12px 16px", background: "var(--surface-2, #f7f7f8)", borderBottom: "1px solid var(--border)" }}>
+        <div style={{ fontSize: 13 }}>
+          <b>{pending.length}</b> product{pending.length === 1 ? "" : "s"} pending for "<b>{query}</b>"
+          {done.length > 0 && <span style={{ color: "var(--text-muted)" }}> · {done.length} fully printed</span>}
+        </div>
+        <div style={{ fontSize: 20, fontWeight: 800, color: "var(--orange, #e8590c)" }}>{totPend.toLocaleString("en-IN")} <span style={{ fontSize: 11, fontWeight: 600 }}>PCS PENDING</span></div>
+      </div>
+
+      {hits.length === 0 && <div style={{ padding: 16, fontSize: 13, color: "var(--text-muted)" }}>No product with that name in the selected dates / client.</div>}
+
+      {list.map(g => {
+        const lots = g.lots.filter(l => l.pending > 0);
+        const doneLots = g.lots.filter(l => l.pending === 0);
+        const cols = SIZES.filter(z => lots.some(l => l.pend[z])).concat(
+          [...new Set(lots.flatMap(l => Object.keys(l.pend)))].filter(z => !SIZES.includes(z)));
+        const colTot = (z) => lots.reduce((s, l) => s + (l.pend[z] || 0), 0);
+        return (
+          <div key={g.name} style={{ padding: "14px 16px 12px", borderBottom: "2px solid var(--border)" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, marginBottom: 8 }}>
+              <div style={{ fontWeight: 700, fontSize: 14 }}>
+                {g.name}
+                {g.link && <a href={g.link} target="_blank" rel="noreferrer" style={{ marginLeft: 10, fontSize: 11, fontWeight: 600 }}>Design ↗</a>}
+              </div>
+              <div style={{ whiteSpace: "nowrap", fontSize: 12, color: "var(--text-muted)" }}>
+                <b style={{ fontSize: 15, color: "var(--orange, #e8590c)" }}>{g.pending}</b> pending · {g.printed}/{g.ordered} printed
+              </div>
+            </div>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead>
+                <tr style={{ color: "var(--text-muted)", fontSize: 10.5, letterSpacing: "0.08em", textTransform: "uppercase" }}>
+                  <th style={{ ...cell, textAlign: "left", fontWeight: 700 }}>Lot</th>
+                  <th style={{ ...cell, textAlign: "left", fontWeight: 700 }}>Received</th>
+                  {cols.map(z => <th key={z} style={{ ...num, fontWeight: 700, width: 52 }}>{z}</th>)}
+                  <th style={{ ...num, fontWeight: 700, width: 70 }}>Pending</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lots.map(l => (
+                  <tr key={l.id}>
+                    <td style={{ ...cell, fontWeight: 700 }} title={l.title}>{lotCode(l.id)}</td>
+                    <td style={{ ...cell, color: "var(--text-muted)" }}>{fmtDate(l.date)}</td>
+                    {cols.map(z => <td key={z} style={num}>{l.pend[z] || <span style={{ color: "var(--border)" }}>·</span>}</td>)}
+                    <td style={{ ...num, fontWeight: 800, color: "var(--orange, #e8590c)" }}>{l.pending}</td>
+                  </tr>
+                ))}
+                {lots.length > 1 && (
+                  <tr style={{ fontWeight: 800 }}>
+                    <td style={{ ...cell, borderBottom: "none" }} colSpan={2}>Total</td>
+                    {cols.map(z => <td key={z} style={{ ...num, borderBottom: "none" }}>{colTot(z)}</td>)}
+                    <td style={{ ...num, borderBottom: "none", color: "var(--orange, #e8590c)" }}>{g.pending}</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+            {doneLots.length > 0 && (
+              <div style={{ marginTop: 6, fontSize: 11.5, color: "var(--text-muted)" }}>
+                <button type="button" className="btn-ghost sm" style={{ padding: "2px 6px", fontSize: 11 }}
+                  onClick={() => setOpenDone(o => ({ ...o, [g.name]: !o[g.name] }))}>
+                  {openDone[g.name] ? "▾" : "▸"} Fully printed in {doneLots.length} other lot{doneLots.length === 1 ? "" : "s"}
+                </button>
+                {openDone[g.name] && <span style={{ marginLeft: 8 }}>{doneLots.map(l => lotCode(l.id)).join(" · ")}</span>}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {pending.length > 8 && (
+        <div style={{ padding: 10, textAlign: "center" }}>
+          <button type="button" className="btn-ghost sm" onClick={() => setShowAll(v => !v)}>
+            {showAll ? "SHOW FEWER" : `SHOW ALL ${pending.length} PRODUCTS`}
+          </button>
+        </div>
+      )}
+      {done.length > 0 && (
+        <div style={{ padding: "10px 16px", fontSize: 11.5, color: "var(--text-muted)" }}>
+          Fully printed (nothing pending): {done.map(g => g.name).join(" · ")}
+        </div>
+      )}
     </div>
   );
 }
