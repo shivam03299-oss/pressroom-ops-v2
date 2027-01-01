@@ -17673,10 +17673,12 @@ function ProductionToBeDone() {
   }, [rows, brand, q, mode]);
 
   const shownProducts = useMemo(() => products.filter((p) => cat === "all" || p.cat === cat), [products, cat]);
-  const sizeCols = useMemo(() => {
-    const set = new Set();
-    for (const p of shownProducts) for (const s of p.sizes) if (s.produce > 0) set.add(s.size);
-    return [...set].sort((a, b) => ptdSizeRank(a) - ptdSizeRank(b));
+  const { sizeCols, hasMisc } = useMemo(() => {
+    const set = new Set(); let misc = false;
+    for (const p of shownProducts) for (const s of p.sizes) if (s.produce > 0) {
+      if (ptdSizeRank(s.size) < 500) set.add(s.size); else misc = true;  // non-size variant titles → Misc
+    }
+    return { sizeCols: [...set].sort((a, b) => ptdSizeRank(a) - ptdSizeRank(b)), hasMisc: misc };
   }, [shownProducts]);
 
   const totals = useMemo(() => {
@@ -17879,6 +17881,7 @@ function ProductionToBeDone() {
               <tr>
                 <th className="c-prod">Product</th>
                 {sizeCols.map((sz) => <th className="c-size" key={sz}>{sz}</th>)}
+                {hasMisc && <th className="c-size">Misc</th>}
                 <th className="c-make">To make</th>
               </tr>
             </thead>
@@ -17907,6 +17910,11 @@ function ProductionToBeDone() {
                         </td>
                       );
                     })}
+                    {hasMisc && (() => {
+                      const misc = p.sizes.filter((s) => s.produce > 0 && ptdSizeRank(s.size) >= 500);
+                      const m = misc.reduce((t, s) => t + s.produce, 0);
+                      return <td className={`c-size${m > 0 ? "" : " empty"}`} title={m > 0 ? misc.map((s) => `${s.size}: ${s.produce}`).join(" · ") : ""}>{m > 0 ? <b>{m}</b> : "·"}</td>;
+                    })()}
                     <td className="c-make"><b>{p.tot.produce}</b></td>
                   </tr>
                 );
