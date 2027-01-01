@@ -1,9 +1,10 @@
-// production-sync — SKU-wise production backlog for Hashway / Nothing Studios.
-// Hashway (automatic, hourly via pg_cron): Shopify unfulfilled line items + SourceX
-// open orders, minus physical rack stock (refresh_production_rack_stock), plus
-// 7-day sales velocity for the 10-day forecast, plus a COD remittance-pending
-// stat from the brand sync. Nothing Studios has no stored token, so it is synced
-// on demand by Claude via the Shopify connector.
+// production-sync — SKU-wise production backlog + shippable-now orders for
+// Hashway / Nothing Studios. Hashway runs hourly via pg_cron.
+//   - pending = Shopify unfulfilled line items + SourceX open orders
+//   - to produce = pending (+forecast) minus physical rack stock
+//   - can ship now = open orders fully coverable by current rack stock
+// Nothing Studios has no stored token — synced on demand by Claude via the
+// Shopify connector.
 //   GET ?brand=hashway|nothing&token=<app_config.production_sync_token>
 //   (or an admin Bearer JWT, for the dashboard's manual "sync now")
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -83,10 +84,11 @@ async function pass(shop: string, tok: string, q: string, deadline: number, appl
 
 const SX_OPEN = new Set(["Pending", "Waiting for Pickup"]);
 const SX_CANCEL = new Set(["Cancelled", "Customer Cancelled"]);
-async function sourcexRows() {
+async function sourcexData() {
   const all = await fetchAll("sourcex_orders", (q) => q);
   const since = Date.now() - 7 * DAY;
-  const m = new Map<string, { product: string; size: string; pending: number; sold7: number }>();
+  const agg = new Map<string, { product: string; size: string; pending: number; sold7: number }>();
+  const ord = new Map<string, { order_name: string; created_at: string | null; units: number; lines: any[] }>();
   for (const r of all) {
     const row = r.row; if (!Array.isArray(row)) continue;
     if (String(row[5] || "").toLowerCase() !== "hashway") continue;
@@ -94,16 +96,23 @@ async function sourcexRows() {
     const size = String(row[4] || "").trim();
     const status = String(row[9] || "").trim();
     const key = product.toLowerCase() + "||" + size.toLowerCase();
-    let a = m.get(key); if (!a) { a = { product, size, pending: 0, sold7: 0 }; m.set(key, a); }
-    if (SX_OPEN.has(status)) a.pending++;
+    let a = agg.get(key); if (!a) { a = { product, size, pending: 0, sold7: 0 }; agg.set(key, a); }
+    if (SX_OPEN.has(status)) {
+      a.pending++;
+      const oid = "SX " + String(row[0] || ("row" + Math.random()));
+      let o = ord.get(oid); if (!o) { o = { order_name: oid, created_at: r.created_at || null, units: 0, lines: [] }; ord.set(oid, o); }
+      o.lines.push({ title: product, size, qty: 1 }); o.units++;
+    }
     const c = r.created_at ? Date.parse(r.created_at) : NaN;
     if (!SX_CANCEL.has(status) && !isNaN(c) && c >= since) a.sold7++;
   }
-  return [...m.values()].filter((a) => a.pending > 0 || a.sold7 > 0).map((a) => ({
+  const rows = [...agg.values()].filter((a) => a.pending > 0 || a.sold7 > 0).map((a) => ({
     brand: "hashway", source: "sourcex", variant_id: "sx:" + a.product.toLowerCase() + "||" + a.size.toLowerCase(),
     sku: null, product_id: null, product_title: a.product, variant_title: a.size, image_url: null,
     pending_qty: a.pending, sold_7d: a.sold7, stock_qty: 0, synced_at: nowIso(),
   }));
+  const orders = [...ord.values()].map((o) => ({ brand: "hashway", source: "sourcex", order_name: o.order_name, created_at: o.created_at, units: o.units, lines: o.lines }));
+  return { rows, orders };
 }
 
 async function computeCod(b: string) {
@@ -141,11 +150,21 @@ async function meta(b: string, open: number | null, status: string, note: string
   await sb.from("production_sync_meta").upsert(patch);
 }
 
+async function replaceAll(table: string, brand: string, rows: any[]) {
+  const { error: delErr } = await sb.from(table).delete().eq("brand", brand);
+  if (delErr) throw delErr;
+  for (let i = 0; i < rows.length; i += 500) {
+    const { error } = await sb.from(table).insert(rows.slice(i, i + 500));
+    if (error) throw error;
+  }
+}
+
 async function syncBrand(b: string) {
   const B = BRANDS[b];
   const tok = await B.tok();
   if (!tok) { await meta(b, null, "no-token", `${B.label}: no Shopify token stored`); return { ok: false, reason: "no token" }; }
   const acc = new Map<string, Acc>();
+  const orderMap = new Map<string, any>();
   const get = (n: any): Acc | null => {
     const k = keyOf(n); if (!k) return null;
     let a = acc.get(k);
@@ -161,7 +180,13 @@ async function syncBrand(b: string) {
   const openOrders = new Set<string>();
   const r1 = await pass(B.shop, tok, "(fulfillment_status:unfulfilled OR fulfillment_status:partial) AND -status:cancelled", deadline, (n, order) => {
     const u = n.unfulfilledQuantity || 0;
-    if (u > 0) { const a = get(n); if (a) { a.pending += u; openOrders.add(order.name); } }
+    if (u > 0) {
+      const a = get(n); if (a) { a.pending += u; openOrders.add(order.name); }
+      let om = orderMap.get(order.name);
+      if (!om) { om = { brand: b, source: "shopify", order_name: order.name, created_at: order.createdAt, units: 0, lines: [] }; orderMap.set(order.name, om); }
+      om.lines.push({ title: n.product?.title || "", size: n.variant?.title || "", qty: u });
+      om.units += u;
+    }
   });
   const since = new Date(Date.now() - 7 * DAY).toISOString();
   const r2 = await pass(B.shop, tok, `created_at:>='${since}'`, deadline, (n) => {
@@ -174,22 +199,17 @@ async function syncBrand(b: string) {
     product_title: a.product_title, variant_title: a.variant_title, image_url: a.image_url || null,
     pending_qty: a.pending, sold_7d: a.sold7, stock_qty: 0, synced_at: nowIso(),
   }));
-  const sxRows = B.sourcex ? await sourcexRows() : [];
-  const rows = [...shopRows, ...sxRows];
+  const sx = B.sourcex ? await sourcexData() : { rows: [], orders: [] };
 
-  const { error: delErr } = await sb.from("production_requirements").delete().eq("brand", b);
-  if (delErr) throw delErr;
-  for (let i = 0; i < rows.length; i += 500) {
-    const { error } = await sb.from("production_requirements").insert(rows.slice(i, i + 500));
-    if (error) throw error;
-  }
-  // net physical finished stock off the racks (Shopify on-hand is inflated, not used)
-  await sb.rpc("refresh_production_rack_stock");
+  await replaceAll("production_requirements", b, [...shopRows, ...sx.rows]);
+  await replaceAll("production_open_orders", b, [...orderMap.values(), ...sx.orders]);
+  await sb.rpc("refresh_production_rack_stock");           // net physical rack stock
+  const { data: shipN } = await sb.rpc("compute_shippable", { p_brand: b });  // orders coverable now
   const cod = await computeCod(b);
   const complete = r1.complete && r2.complete;
   await meta(b, openOrders.size, complete ? "ok" : "partial",
-    `${shopRows.length} Shopify + ${sxRows.length} SourceX SKUs`, cod);
-  return { ok: true, shopify_skus: shopRows.length, sourcex_skus: sxRows.length, open_orders: openOrders.size, complete, cod };
+    `${shopRows.length} Shopify + ${sx.rows.length} SourceX SKUs`, cod);
+  return { ok: true, shopify_skus: shopRows.length, sourcex_skus: sx.rows.length, open_orders: openOrders.size, shippable: shipN ?? null, complete, cod };
 }
 
 async function isAdminJwt(req: Request) {

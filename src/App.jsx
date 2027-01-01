@@ -17590,24 +17590,29 @@ function ptdAgo(iso) {
 
 function ProductionToBeDone() {
   const [rows, setRows] = useState(null);
+  const [ship, setShip] = useState([]);
   const [meta, setMeta] = useState([]);
   const [err, setErr] = useState(null);
+  const [tab, setTab] = useState(() => localStorage.getItem("ptd_tab") || "produce"); // produce | ship
   const [brand, setBrand] = useState(() => localStorage.getItem("ptd_brand") || "hashway");
   const [mode, setMode] = useState(() => localStorage.getItem("ptd_mode") || "pending"); // pending | forecast
   const [q, setQ] = useState("");
   const [syncing, setSyncing] = useState(false);
+  useEffect(() => { localStorage.setItem("ptd_tab", tab); }, [tab]);
   useEffect(() => { localStorage.setItem("ptd_brand", brand); }, [brand]);
   useEffect(() => { localStorage.setItem("ptd_mode", mode); }, [mode]);
 
   const load = useCallback(async () => {
     setErr(null);
-    const [r, m] = await Promise.all([
+    const [r, m, s] = await Promise.all([
       supabase.from("production_requirements").select("brand,source,sku,product_id,product_title,variant_title,image_url,pending_qty,sold_7d,stock_qty"),
       supabase.from("production_sync_meta").select("*"),
+      supabase.from("shippable_orders").select("brand,source,order_name,created_at,units,lines").order("created_at", { ascending: true }),
     ]);
     if (r.error) { setErr(r.error.message); return; }
     setRows(r.data || []);
     setMeta(m.data || []);
+    setShip(s.data || []);
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -17669,6 +17674,14 @@ function ProductionToBeDone() {
     return { open, last, it, dl, hasCod, codAsOf, nothingMeta };
   }, [meta, brand]);
 
+  const shipList = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    let arr = ship.filter((o) => brand === "all" || o.brand === brand);
+    if (needle) arr = arr.filter((o) => (o.order_name || "").toLowerCase().includes(needle) || (o.lines || []).some((l) => (l.title || "").toLowerCase().includes(needle) || (l.size || "").toLowerCase().includes(needle)));
+    return arr;
+  }, [ship, brand, q]);
+  const shipTotals = useMemo(() => ({ orders: shipList.length, units: shipList.reduce((t, o) => t + (o.units || 0), 0) }), [shipList]);
+
   const syncNow = async () => {
     setSyncing(true); setErr(null);
     try {
@@ -17684,17 +17697,23 @@ function ProductionToBeDone() {
       <PageHeader title="Production To Be Done" sub="SKU-wise · Hashway (Shopify + SourceX) & Nothing · pending − rack stock = to make · optional 10-day forecast" />
 
       <div className="filter-bar" style={{ flexWrap: "wrap", alignItems: "flex-end" }}>
+        <div className="ptd-viewtog">
+          <button className={tab === "produce" ? "on" : ""} onClick={() => setTab("produce")}><Factory size={12} /> TO PRODUCE</button>
+          <button className={tab === "ship" ? "on" : ""} onClick={() => setTab("ship")}><Truck size={12} /> CAN SHIP NOW</button>
+        </div>
         <div className="ptd-brandtog">
           <button className={brand === "hashway" ? "on" : ""} onClick={() => setBrand("hashway")}>HASHWAY</button>
           <button className={brand === "nothing" ? "on" : ""} onClick={() => setBrand("nothing")}>NOTHING</button>
           <button className={brand === "all" ? "on" : ""} onClick={() => setBrand("all")}>ALL</button>
         </div>
-        <div className="ptd-modetog">
-          <button className={mode === "pending" ? "on" : ""} onClick={() => setMode("pending")}>PENDING ONLY</button>
-          <button className={mode === "forecast" ? "on" : ""} onClick={() => setMode("forecast")}>+ 10-DAY FORECAST</button>
-        </div>
-        <label className="mono-label" style={{ flex: 1, minWidth: 200, maxWidth: 340 }}>SEARCH
-          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="product or size…" />
+        {tab === "produce" && (
+          <div className="ptd-modetog">
+            <button className={mode === "pending" ? "on" : ""} onClick={() => setMode("pending")}>PENDING ONLY</button>
+            <button className={mode === "forecast" ? "on" : ""} onClick={() => setMode("forecast")}>+ 10-DAY FORECAST</button>
+          </div>
+        )}
+        <label className="mono-label" style={{ flex: 1, minWidth: 180, maxWidth: 320 }}>SEARCH
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder={tab === "ship" ? "order or product…" : "product or size…"} />
         </label>
         <button className="ptd-sync" onClick={syncNow} disabled={syncing} title="Pull the latest unfulfilled orders from Hashway Shopify + SourceX now.">
           <RefreshCw size={13} className={syncing ? "spin" : ""} /> {syncing ? "SYNCING…" : "SYNC HASHWAY"}
@@ -17708,32 +17727,74 @@ function ProductionToBeDone() {
         <div className="ptd-note">Nothing Studios has no stored Shopify token, so it can't auto-sync. <b>Ask Claude to "sync nothing production"</b> — it pulls the backlog via the Shopify connector (connector must be connected).</div>
       )}
 
-      <div className="kpi-grid kpi-5" style={{ marginBottom: 16 }}>
-        <KPICard label={mode === "forecast" ? "To produce (incl. 10-day)" : "To produce"} value={totals.produce} unit="pcs" icon={Factory} accent="amber"
-          hint={`${totals.skus} SKUs · ${totals.products} products`} title="Pieces to actually make = pending (+forecast) minus physical rack stock, per size." />
-        <KPICard label="Pending" value={totals.pending} unit="pcs" icon={Clock} accent="cyan"
-          hint="unfulfilled across open orders" title="Exact unfulfilled quantity across all open, non-cancelled orders (Shopify + SourceX)." />
-        <KPICard label="In stock (racks)" value={totals.stock} unit="pcs" icon={Package} accent="green"
-          hint="physical finished stock" title="Finished pieces on the warehouse racks for these SKUs — netted off before producing." />
-        {mode === "forecast" && <KPICard label="Forecast +10 days" value={totals.fc} unit="pcs" icon={TrendingUp} accent="green"
-          hint="7-day velocity × 10" title="Projected demand for the next 10 days, from the last 7 days' sales rate." />}
-        <KPICard label="Open orders" value={mstat.open} unit="orders" icon={ClipboardList} accent="slate"
-          hint="unfulfilled / partial" title="Distinct open orders with something still to fulfil." />
-        <KPICard label="COD in transit" value={mstat.hasCod ? ptdInr(mstat.it.v) : "—"} icon={Truck} accent="slate"
-          hint={mstat.hasCod ? `${mstat.it.n} orders · to collect` : "needs brand sync"} title="COD cash the courier still has to collect (shipped, not yet delivered)." />
-        <KPICard label="COD pending remittance" value={mstat.hasCod ? ptdInr(mstat.dl.v) : "—"} icon={IndianRupee} accent={mstat.dl.v > 0 ? "amber" : "slate"}
-          hint={mstat.hasCod ? `${mstat.dl.n} delivered · last 14 days` : "needs brand sync"} title="COD collected on delivery in the last 14 days, approx. pending remittance from Delhivery. Refine once settlement data is wired." />
-      </div>
+      {tab === "produce" && (
+        <div className="kpi-grid kpi-5" style={{ marginBottom: 16 }}>
+          <KPICard label={mode === "forecast" ? "To produce (incl. 10-day)" : "To produce"} value={totals.produce} unit="pcs" icon={Factory} accent="amber"
+            hint={`${totals.skus} SKUs · ${totals.products} products`} title="Pieces to actually make = pending (+forecast) minus physical rack stock, per size." />
+          <KPICard label="Pending" value={totals.pending} unit="pcs" icon={Clock} accent="cyan"
+            hint="unfulfilled across open orders" title="Exact unfulfilled quantity across all open, non-cancelled orders (Shopify + SourceX)." />
+          <KPICard label="In stock (racks)" value={totals.stock} unit="pcs" icon={Package} accent="green"
+            hint="physical finished stock" title="Finished pieces on the warehouse racks for these SKUs — netted off before producing." />
+          {mode === "forecast" && <KPICard label="Forecast +10 days" value={totals.fc} unit="pcs" icon={TrendingUp} accent="green"
+            hint="7-day velocity × 10" title="Projected demand for the next 10 days, from the last 7 days' sales rate." />}
+          <KPICard label="Open orders" value={mstat.open} unit="orders" icon={ClipboardList} accent="slate"
+            hint="unfulfilled / partial" title="Distinct open orders with something still to fulfil." />
+          <KPICard label="COD in transit" value={mstat.hasCod ? ptdInr(mstat.it.v) : "—"} icon={Truck} accent="slate"
+            hint={mstat.hasCod ? `${mstat.it.n} orders · to collect` : "needs brand sync"} title="COD cash the courier still has to collect (shipped, not yet delivered)." />
+          <KPICard label="COD pending remittance" value={mstat.hasCod ? ptdInr(mstat.dl.v) : "—"} icon={IndianRupee} accent={mstat.dl.v > 0 ? "amber" : "slate"}
+            hint={mstat.hasCod ? `${mstat.dl.n} delivered · last 14 days` : "needs brand sync"} title="COD collected on delivery in the last 14 days, approx. pending remittance from Delhivery. Refine once settlement data is wired." />
+        </div>
+      )}
+
+      {tab === "ship" && (
+        <div className="kpi-grid kpi-5" style={{ marginBottom: 16 }}>
+          <KPICard label="Can ship now" value={shipTotals.orders} unit="orders" icon={Truck} accent="green"
+            hint={`${shipTotals.units} pcs · fully in rack stock`} title="Open orders where every item is currently on the racks — ship without producing. Stock allocated oldest-first, so no order double-counts a unit." />
+          <KPICard label="Open orders" value={mstat.open} unit="orders" icon={ClipboardList} accent="slate"
+            hint="unfulfilled / partial" title="All distinct open orders with something still to fulfil." />
+          <KPICard label="Still need production" value={Math.max(0, mstat.open - shipTotals.orders)} unit="orders" icon={Factory} accent="amber"
+            hint="missing ≥1 item in stock" title="Open orders that can't fully ship from current rack stock — at least one item must be produced first." />
+        </div>
+      )}
 
       {rows == null && <div className="empty panel" style={{ padding: 40 }}>Loading…</div>}
 
-      {rows != null && products.length === 0 && (
+      {tab === "ship" && rows != null && (
+        shipList.length === 0 ? (
+          <div className="panel ptd-empty">
+            {brand === "nothing" ? "No Nothing Studios orders synced yet — run \"sync nothing production\"." : "No orders can be fully shipped from current rack stock."}
+          </div>
+        ) : (
+          <div className="ptd-list">
+            {shipList.map((o) => (
+              <div className="ptd-row" key={o.brand + o.source + o.order_name}>
+                <span className={`ptd-brandtag ${o.source === "sourcex" ? "" : o.brand === "hashway" ? "hw" : "ns"}`} style={{ flex: "0 0 auto" }}>
+                  {o.source === "sourcex" ? "SX" : o.brand === "hashway" ? "HW" : "NS"}
+                </span>
+                <div className="ptd-row-title" style={{ flex: "0 0 150px", width: 150 }} title={o.order_name}>
+                  {o.order_name}<span style={{ color: "var(--text-muted)", fontWeight: 400 }}> · {ptdAgo(o.created_at)}</span>
+                </div>
+                <div className="ptd-row-sizes">
+                  {(o.lines || []).map((l, i) => (
+                    <span className="ptd-sz" key={i} title={`${l.title} · ${l.size} × ${l.qty}`}>
+                      <i>{(l.title || "").replace(/^HASHWAY\s+/i, "")}</i><b>{l.size}{l.qty > 1 ? `×${l.qty}` : ""}</b>
+                    </span>
+                  ))}
+                </div>
+                <div className="ptd-row-need"><b style={{ color: "var(--ink-green)" }}>{o.units}</b><small>ship</small></div>
+              </div>
+            ))}
+          </div>
+        )
+      )}
+
+      {tab === "produce" && rows != null && products.length === 0 && (
         <div className="panel ptd-empty">
           {brand === "nothing" ? "No Nothing Studios backlog synced yet." : "Nothing to produce 🎉 — no open backlog matches this view."}
         </div>
       )}
 
-      {products.length > 0 && (
+      {tab === "produce" && products.length > 0 && (
         <div className="ptd-list">
           {products.map((p) => (
             <div className="ptd-row" key={p.key}>
@@ -22982,9 +23043,11 @@ html, body { -webkit-tap-highlight-color: transparent; }
 /* ── Production To Be Done ───────────────────────────────────────── */
 .ptd-note { font-size: 12px; color: var(--text-dim); margin: -4px 0 14px; }
 .ptd-note b { color: var(--ink-amber); }
-.ptd-brandtog, .ptd-modetog { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; align-self: flex-end; }
-.ptd-brandtog button, .ptd-modetog button { padding: 8px 14px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .05em; border: none; background: transparent; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.ptd-brandtog, .ptd-modetog, .ptd-viewtog { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; align-self: flex-end; }
+.ptd-brandtog button, .ptd-modetog button, .ptd-viewtog button { display: inline-flex; align-items: center; gap: 5px; padding: 8px 14px; font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .05em; border: none; background: transparent; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
 .ptd-brandtog button.on, .ptd-modetog button.on { background: var(--ink-accent); color: #fff; }
+.ptd-viewtog { border-color: var(--border-bright); }
+.ptd-viewtog button.on { background: var(--text); color: var(--bg-panel); }
 .ptd-sync { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-panel); color: var(--text-dim); font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .05em; cursor: pointer; }
 .ptd-sync:hover { border-color: var(--border-bright); color: var(--text); }
 .ptd-sync:disabled { opacity: .6; cursor: default; }
