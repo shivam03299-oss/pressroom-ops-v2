@@ -17691,15 +17691,17 @@ function ProductionToBeDone() {
     const pick = brand === "all" ? meta : meta.filter((m) => m.brand === brand);
     const open = pick.reduce((s, m) => s + (m.open_orders || 0), 0);
     const last = pick.map((m) => m.last_sync_at).filter(Boolean).sort().slice(-1)[0];
-    let it = { n: 0, v: 0 }, dl = { n: 0, v: 0 }, hasCod = false, codAsOf = null;
+    let it = { n: 0, v: 0 }, uf = { n: 0, v: 0 }, hasCod = false, hasUf = false, codAsOf = null;
     for (const m of pick) {
-      const c = m.cod; if (!c) continue; hasCod = true;
+      const c = m.cod; if (!c) continue;
+      if (c.in_transit_value != null) hasCod = true;
+      if (c.unfulfilled_value != null) hasUf = true;
       it.n += c.in_transit_orders || 0; it.v += c.in_transit_value || 0;
-      dl.n += c.delivered_14d_orders || 0; dl.v += c.delivered_14d_value || 0;
+      uf.n += c.unfulfilled_orders || 0; uf.v += c.unfulfilled_value || 0;
       if (c.as_of && (!codAsOf || c.as_of > codAsOf)) codAsOf = c.as_of;
     }
     const nothingMeta = meta.find((m) => m.brand === "nothing");
-    return { open, last, it, dl, hasCod, codAsOf, nothingMeta };
+    return { open, last, it, uf, hasCod, hasUf, codAsOf, nothingMeta };
   }, [meta, brand]);
 
   const shipList = useMemo(() => {
@@ -17808,10 +17810,10 @@ function ProductionToBeDone() {
             <span className="num">{mstat.hasCod ? ptdInr(mstat.it.v) : "—"}</span>
             <span className="sub">{mstat.hasCod ? `${mstat.it.n} orders · to collect` : "needs brand sync"}</span>
           </div>
-          <div className="ptd-stat" title="COD collected on delivery in the last 14 days — approx. pending remittance from Delhivery.">
+          <div className="ptd-stat" title="COD value stuck in unfulfilled Shopify orders. Advance already paid is excluded; part-shipped orders count only the unshipped items.">
             <span className="lbl"><IndianRupee size={11} /> COD pending</span>
-            <span className="num">{mstat.hasCod ? ptdInr(mstat.dl.v) : "—"}</span>
-            <span className="sub">{mstat.hasCod ? `${mstat.dl.n} delivered · 14d` : "needs brand sync"}</span>
+            <span className="num">{mstat.hasUf ? ptdInr(mstat.uf.v) : "—"}</span>
+            <span className="sub">{mstat.hasUf ? `${mstat.uf.n} unfulfilled orders` : "needs brand sync"}</span>
           </div>
         </div>
       )}

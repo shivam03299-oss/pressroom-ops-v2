@@ -59,27 +59,43 @@ async function gql(shop: string, tok: string, query: string, variables: any) {
 
 const ORDERS_Q = `query($a:String,$q:String){orders(first:30,after:$a,sortKey:UPDATED_AT,query:$q){
  pageInfo{hasNextPage endCursor}
- nodes{name createdAt cancelledAt
-  lineItems(first:100){nodes{quantity unfulfilledQuantity sku
+ nodes{name createdAt cancelledAt closed displayFinancialStatus totalOutstandingSet{shopMoney{amount}}
+  lineItems(first:100){nodes{quantity unfulfilledQuantity sku discountedUnitPriceAfterAllDiscountsSet{shopMoney{amount}}
    variant{id title image{url}}
    product{id title featuredImage{url}}}}}}}`;
 
 type Acc = { variant_id: string; sku: string; product_id: string; product_title: string; variant_title: string; image_url: string; pending: number; sold7: number };
 const keyOf = (n: any): string | null => n.variant?.id || (n.sku ? "sku:" + n.sku : null);
 
-async function pass(shop: string, tok: string, q: string, deadline: number, apply: (n: any, order: any) => void) {
+async function pass(shop: string, tok: string, q: string, deadline: number, apply: (n: any, order: any) => void, onOrder?: (order: any) => void) {
   let after: string | null = null;
   while (Date.now() < deadline) {
     const d: any = await gql(shop, tok, ORDERS_Q, { a: after, q });
     const o = d.orders;
     for (const order of o.nodes) {
       if (order.cancelledAt) continue;
+      onOrder?.(order);
       for (const li of order.lineItems?.nodes || []) apply(li, order);
     }
     if (!o.pageInfo.hasNextPage) return { complete: true };
     after = o.pageInfo.endCursor;
   }
   return { complete: false };
+}
+
+// COD still to be collected on goods not shipped yet. Advance already paid is
+// excluded (outstanding amount); part-shipped orders count unshipped items only.
+// Archived orders are ignored. SourceX pays us a payout, so it has no COD here.
+const COD_OPEN = new Set(["PENDING", "PARTIALLY_PAID"]);
+function unfulfilledCod(order: any): number {
+  if (order.closed || !COD_OPEN.has(order.displayFinancialStatus)) return 0;
+  const items = order.lineItems?.nodes || [];
+  const open = items.filter((n: any) => (n.unfulfilledQuantity || 0) > 0);
+  if (!open.length) return 0;
+  const due = +order.totalOutstandingSet?.shopMoney?.amount || 0;
+  if (items.every((n: any) => n.unfulfilledQuantity === n.quantity)) return due;
+  const val = open.reduce((t: number, n: any) => t + n.unfulfilledQuantity * (+n.discountedUnitPriceAfterAllDiscountsSet?.shopMoney?.amount || 0), 0);
+  return Math.min(due, val);
 }
 
 const SX_OPEN = new Set(["Pending", "Waiting for Pickup"]);
@@ -140,7 +156,7 @@ async function computeCod(b: string) {
     in_transit_orders: itN, in_transit_value: Math.round(itV),
     delivered_14d_orders: dN, delivered_14d_value: Math.round(dV),
     as_of: stt?.last_sync || null,
-    basis: "Delhivery-tracked COD. Pending remittance ≈ COD delivered in last 14 days; in-transit = COD yet to be collected.",
+    basis: "in_transit / delivered_14d = Delhivery-tracked COD; unfulfilled = COD due on orders not shipped yet (Shopify).",
   };
 }
 
@@ -178,6 +194,7 @@ async function syncBrand(b: string) {
   };
   const deadline = Date.now() + 110000;
   const openOrders = new Set<string>();
+  const codOpen = new Map<string, number>();
   const r1 = await pass(B.shop, tok, "(fulfillment_status:unfulfilled OR fulfillment_status:partial) AND -status:cancelled", deadline, (n, order) => {
     const u = n.unfulfilledQuantity || 0;
     if (u > 0) {
@@ -187,7 +204,7 @@ async function syncBrand(b: string) {
       om.lines.push({ title: n.product?.title || "", size: n.variant?.title || "", qty: u });
       om.units += u;
     }
-  });
+  }, (order) => { const v = unfulfilledCod(order); if (v > 0) codOpen.set(order.name, v); });
   const since = new Date(Date.now() - 7 * DAY).toISOString();
   const r2 = await pass(B.shop, tok, `created_at:>='${since}'`, deadline, (n) => {
     const qv = n.quantity || 0;
@@ -205,7 +222,11 @@ async function syncBrand(b: string) {
   await replaceAll("production_open_orders", b, [...orderMap.values(), ...sx.orders]);
   await sb.rpc("refresh_production_rack_stock");           // net physical rack stock
   const { data: shipN } = await sb.rpc("compute_shippable", { p_brand: b });  // orders coverable now
-  const cod = await computeCod(b);
+  const cod = {
+    ...((await computeCod(b)) || {}),
+    unfulfilled_orders: codOpen.size,
+    unfulfilled_value: Math.round([...codOpen.values()].reduce((t, v) => t + v, 0)),
+  };
   const complete = r1.complete && r2.complete;
   await meta(b, openOrders.size, complete ? "ok" : "partial",
     `${shopRows.length} Shopify + ${sx.rows.length} SourceX SKUs`, cod);
