@@ -775,6 +775,94 @@ async function exportRepeatSkusPDF(order, items, mockups, kind = "Repeat") {
   pdf.save(`${kind}_SKUs_${order.id}.pdf`.replace(/[^\w.-]+/g, "_"));
 }
 
+// Packing slips for every ready-to-ship order in one PDF, one A5 page per
+// parcel. SourceX gives each article its own order id, so orders one customer
+// placed together (same pack_group) share a slip. Unconfirmed or incomplete
+// orders still print, with a red warning line. No customer details on the slip.
+async function exportPackingSlips(orders, imageFor, onProgress) {
+  const clean = (t) => String(t || "").replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
+  const parcels = []; const groups = new Map();
+  for (const o of orders) {
+    const g = o.source === "sourcex" && o.pack_group ? o.brand + o.pack_group : null;
+    if (g && groups.has(g)) { groups.get(g).push(o); continue; }
+    const list = [o]; parcels.push(list); if (g) groups.set(g, list);
+  }
+  const cache = new Map();
+  const urls = [...new Set(orders.flatMap((o) => (o.lines || []).map((l) => imageFor(l.title))).filter(Boolean))];
+  for (let i = 0; i < urls.length; i += 8) {
+    onProgress?.(`Loading photos ${Math.min(i + 8, urls.length)}/${urls.length}`);
+    await Promise.all(urls.slice(i, i + 8).map((u) => fetchAsJpeg(u, cache)));
+  }
+  onProgress?.("Building PDF");
+  const mod = await import("jspdf");
+  const JsPDF = mod.jsPDF || mod.default;
+  const pdf = new JsPDF({ unit: "pt", format: "a5", orientation: "portrait" });
+  const W = pdf.internal.pageSize.getWidth(), H = pdf.internal.pageSize.getHeight(), m = 26;
+  const font = (size, bold) => { pdf.setFont("helvetica", bold ? "bold" : "normal"); pdf.setFontSize(size); };
+  const fit = (txt, size, max, min = 6) => { let f = size; font(f, true); while (f > min && pdf.getTextWidth(txt) > max) { f -= 0.5; pdf.setFontSize(f); } };
+  const drawImg = async (title, x, y, w, h) => {
+    const u = imageFor(title); const im = u ? await fetchAsJpeg(u, cache) : null;
+    if (!im) { font(9); pdf.setTextColor(150); pdf.text("no photo", x + w / 2, y + h / 2, { align: "center" }); pdf.setTextColor(0); return; }
+    const k = Math.min(w / im.w, h / im.h);
+    pdf.addImage(im.data, "JPEG", x + (w - im.w * k) / 2, y + (h - im.h * k) / 2, im.w * k, im.h * k, u, "FAST");
+  };
+  for (let i = 0; i < parcels.length; i++) {
+    const list = parcels[i], o = list[0], sx = o.source === "sourcex";
+    const lines = list.flatMap((x) => x.lines || []);
+    const units = lines.reduce((t, l) => t + (Number(l.qty) || 0), 0);
+    if (i) pdf.addPage("a5", "portrait");
+    pdf.setTextColor(120); font(9);
+    pdf.text(`${o.brand === "nothing" ? "NOTHING STUDIOS" : "HASHWAY"} ${sx ? "x SOURCEX" : "(SHOPIFY)"} - PACKING SLIP`, m, m);
+    pdf.text(`${i + 1} / ${parcels.length}`, W - m, m, { align: "right" });
+    pdf.setTextColor(0); font(10);
+    pdf.text(sx ? `SourceX Order ID${list.length > 1 ? "s" : ""}` : "Shopify Order", m, m + 22);
+    const id = list.map((x) => (sx ? "#" + x.order_name.replace(/^SX\s*/, "") : x.order_name)).join(" + ");
+    fit(id, 32, W - 2 * m - 125, 10); pdf.text(id, m, m + 56);
+    const pays = [...new Set(list.map((x) => x.pay).filter(Boolean))];
+    const pay = pays.find((p) => p !== "PREPAID") || pays[0] || "";
+    const due = list.reduce((t, x) => t + (Number(x.cod_due) || 0), 0);
+    font(11, true); pdf.text(pay, W - m, m + 32, { align: "right" });
+    font(9);
+    const d = o.created_at ? new Date(o.created_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "Asia/Kolkata" }) : "";
+    pdf.text(d ? `Ordered ${d}` : "", W - m, m + 46, { align: "right" });
+    pdf.text(`${units} item${units === 1 ? "" : "s"}${due ? ` · Rs ${Math.round(due).toLocaleString("en-IN")} due` : ""}`, W - m, m + 58, { align: "right" });
+    const notes = [];
+    for (const f of new Set(list.map((x) => x.flag).filter(Boolean))) notes.push(`DO NOT SHIP YET: ${f}`);
+    if (/COD/.test(pay)) notes.push("CHECK COD IS CONFIRMED");
+    if (o.created_at && Date.now() - Date.parse(o.created_at) > 90 * 86400000) notes.push("OLD ORDER, CONFIRM FIRST");
+    if (list.some((x) => x.partial)) notes.push("BALANCE ITEM, REST ALREADY SHIPPED");
+    if (list.length > 1) notes.push("SAME CUSTOMER, PACK TOGETHER");
+    if (notes.length) { const t = notes.join("  |  "); fit(t, 9, W - 2 * m, 5); pdf.setTextColor(200, 30, 30); pdf.text(t, m, m + 74); pdf.setTextColor(0); }
+    pdf.setDrawColor(209, 213, 219); pdf.line(m, m + 82, W - m, m + 82);
+    const top = m + 90, bottom = H - m;
+    if (lines.length === 1) {
+      const l = lines[0];
+      await drawImg(l.title, m, top, W - 2 * m, bottom - 120 - top);
+      pdf.line(m, bottom - 112, W - m, bottom - 112);
+      font(10); pdf.text("Product", m, bottom - 96);
+      font(15, true); pdf.text(pdf.splitTextToSize(clean(l.title), W - 2 * m).slice(0, 2), m, bottom - 78);
+      font(10); pdf.text("Size", m, bottom - 34); pdf.text("Qty", W / 2, bottom - 34);
+      fit(String(l.size || "-"), 30, W / 2 - m - 10, 12); pdf.text(String(l.size || "-"), m, bottom - 4);
+      font(30, true); pdf.text(String(l.qty), W / 2, bottom - 4);
+    } else {
+      const rh = Math.min(130, (bottom - top) / Math.max(1, lines.length)), th = rh - 10;
+      for (let k = 0; k < lines.length; k++) {
+        const l = lines[k], y = top + k * rh, tx = m + th + 12, tw = W - m - tx;
+        await drawImg(l.title, m, y + 5, th, th);
+        font(Math.min(12, rh / 5), true); pdf.text(pdf.splitTextToSize(clean(l.title), tw).slice(0, 2), tx, y + Math.min(20, rh / 4));
+        const fs = Math.min(24, Math.max(10, rh / 5));
+        font(Math.min(9, rh / 7)); pdf.text("Size", tx, y + rh - fs - 12); pdf.text("Qty", tx + tw * 0.55, y + rh - fs - 12);
+        fit(String(l.size || "-"), fs, tw * 0.5, 8); pdf.text(String(l.size || "-"), tx, y + rh - 8);
+        font(fs, true); pdf.text(String(l.qty), tx + tw * 0.55, y + rh - 8);
+      }
+    }
+  }
+  const brand = new Set(orders.map((o) => o.brand)).size > 1 ? "All" : orders[0]?.brand === "nothing" ? "Nothing" : "Hashway";
+  const day = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+  pdf.save(`${brand}_Packing_Slips_${parcels.length}_${day}.pdf`);
+  return parcels.length;
+}
+
 // Worker payslip — plain-language PDF a worker can read on a phone.
 // `p` is a row from Payroll's payrollData; `monthLabel` is e.g. "May 2026";
 // `monthKey` is "YYYY-MM" — used to label the pay period unambiguously.
@@ -17570,7 +17658,7 @@ function fac2hrInr(paise) {
 // ═══════════════════════════════════════════════════════════════════
 // PRODUCTION TO BE DONE — SKU-wise backlog for Hashway + Nothing Studios
 // Data: production_requirements / production_sync_meta (filled by the
-// production-sync edge fn — Hashway hourly via pg_cron + SourceX; Nothing
+// production-sync edge fn — Hashway every 10 min via pg_cron + SourceX; Nothing
 // on demand via the Shopify connector). Pending = exact unfulfilled qty;
 // forecast = 7-day velocity × 10.
 // ═══════════════════════════════════════════════════════════════════
@@ -17622,6 +17710,7 @@ function ProductionToBeDone({ isAdmin }) {
   const [cat, setCat] = useState("all");  // garment category filter
   const [q, setQ] = useState("");
   const [syncing, setSyncing] = useState(false);
+  const [slipMsg, setSlipMsg] = useState(null);
   useEffect(() => { localStorage.setItem("ptd_tab", tab); }, [tab]);
   useEffect(() => { localStorage.setItem("ptd_brand", brand); }, [brand]);
   useEffect(() => { localStorage.setItem("ptd_mode", mode); }, [mode]);
@@ -17631,14 +17720,21 @@ function ProductionToBeDone({ isAdmin }) {
     const [r, m, s] = await Promise.all([
       supabase.from("production_requirements").select("brand,source,sku,product_id,product_title,variant_title,image_url,pending_qty,sold_7d,stock_qty"),
       supabase.from("production_sync_meta").select("*"),
-      supabase.from("shippable_orders").select("brand,source,order_name,created_at,units,lines").order("created_at", { ascending: true }),
+      supabase.from("shippable_orders").select("brand,source,order_name,created_at,units,lines,pay,cod_due,partial,pack_group,flag").order("created_at", { ascending: true }),
     ]);
     if (r.error) { setErr(r.error.message); return; }
     setRows(r.data || []);
     setMeta(m.data || []);
     setShip(s.data || []);
   }, []);
-  useEffect(() => { load(); }, [load]);
+  // The server re-syncs every 10 min; keep an open page in step with it.
+  useEffect(() => {
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 120000);
+    const onShow = () => { if (!document.hidden) load(); };
+    document.addEventListener("visibilitychange", onShow);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", onShow); };
+  }, [load]);
 
   const products = useMemo(() => {
     const src = (rows || []).filter((r) => brand === "all" || r.brand === brand);
@@ -17706,7 +17802,8 @@ function ProductionToBeDone({ isAdmin }) {
       if (c.as_of && (!codAsOf || c.as_of > codAsOf)) codAsOf = c.as_of;
     }
     const nothingMeta = meta.find((m) => m.brand === "nothing");
-    return { open, last, it, uf, hasCod, hasUf, codAsOf, nothingMeta };
+    const sxAsOf = meta.find((m) => m.brand === "hashway")?.sx_as_of || null;
+    return { open, last, it, uf, hasCod, hasUf, codAsOf, nothingMeta, sxAsOf };
   }, [meta, brand]);
 
   const shipList = useMemo(() => {
@@ -17726,6 +17823,22 @@ function ProductionToBeDone({ isAdmin }) {
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
   }, [tab, products, shipList]);
   useEffect(() => { if (cat !== "all" && !catList.some(([c]) => c === cat)) setCat("all"); }, [catList, cat]);
+
+  const downloadSlips = async () => {
+    setErr(null); setSlipMsg("Loading photos");
+    try {
+      const img = new Map();
+      for (const r of rows || []) { const k = ptdNorm(r.product_title); if (r.image_url && !img.has(k)) img.set(k, r.image_url); }
+      const { data } = await supabase.from("hashway_2hr_products").select("name,image_url");
+      for (const r of data || []) { const k = ptdNorm(r.name); if (r.image_url && !img.has(k)) img.set(k, r.image_url); }
+      const imageFor = (t) => {
+        const u = img.get(ptdNorm(t)); if (!u) return null;
+        return /cdn\.shopify\.com/.test(u) ? u + (u.includes("?") ? "&" : "?") + "width=600" : u;
+      };
+      await exportPackingSlips(shownShip, imageFor, setSlipMsg);
+    } catch (e) { setErr("Packing slips: " + (e.message || String(e))); }
+    finally { setSlipMsg(null); }
+  };
 
   const syncNow = async () => {
     setSyncing(true); setErr(null);
@@ -17765,7 +17878,15 @@ function ProductionToBeDone({ isAdmin }) {
             <RefreshCw size={13} className={syncing ? "spin" : ""} /> {syncing ? "SYNCING…" : "SYNC HASHWAY"}
           </button>
         )}
-        <div className="filter-summary"><span>updated {ptdAgo(mstat.last)}</span></div>
+        {tab === "ship" && shownShip.length > 0 && (
+          <button className="ptd-sync" onClick={downloadSlips} disabled={!!slipMsg} title="One PDF with a packing slip for every order listed below.">
+            <Download size={13} /> {slipMsg ? slipMsg.toUpperCase() + "…" : `DOWNLOAD ALL SLIPS (${shownShip.length})`}
+          </button>
+        )}
+        <div className="filter-summary">
+          <span>updated {ptdAgo(mstat.last)}</span>
+          {tab === "ship" && brand !== "nothing" && mstat.sxAsOf && <span title="SourceX has no automatic feed. Its orders refresh only when the SourceX sync is run.">SourceX orders from {ptdAgo(mstat.sxAsOf)}</span>}
+        </div>
       </div>
 
       {catList.length > 1 && (
@@ -17862,6 +17983,7 @@ function ProductionToBeDone({ isAdmin }) {
                     {o.source === "sourcex" ? "SX" : o.brand === "hashway" ? "HW" : "NS"}
                   </span>
                   {o.order_name}<span style={{ color: "var(--text-muted)", fontWeight: 400 }}> · {ptdAgo(o.created_at)}</span>
+                  {o.flag && <div style={{ color: "var(--ink-red)", fontSize: 10, fontWeight: 700 }}>{o.flag}</div>}
                 </div>
                 <div className="ptd-row-sizes">
                   {(o.lines || []).map((l, i) => (
