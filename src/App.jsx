@@ -17846,8 +17846,8 @@ function ProductionToBeDone({ isAdmin }) {
   };
 
   const copyShipIds = async () => {
-    // Clean order IDs: "SX 238680" → "238680", "#4521" → "4521"
-    const ids = shownShip.map((o) => String(o.order_name || "").replace(/^SX\s*/i, "").replace(/^#/, "").trim()).filter(Boolean);
+    // Full order IDs exactly as shown, e.g. "SX 238680", "#4521".
+    const ids = shownShip.map((o) => String(o.order_name || "").trim()).filter(Boolean);
     try {
       await navigator.clipboard.writeText(ids.join("\n"));
       setCopiedIds(true); setTimeout(() => setCopiedIds(false), 1600);
