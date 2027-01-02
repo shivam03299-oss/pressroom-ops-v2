@@ -6200,9 +6200,32 @@ function Payroll({ data, update, refresh }) {
   };
   const advanceOf = (wid) => advances[wid] || 0;
 
+  // Month-effective base salaries. workers.monthly_salary is the CURRENT rate;
+  // worker_salary_rates holds dated raises so past months keep the old pay
+  // (a raise effective from a given month doesn't rewrite earlier months).
+  // A worker with no rows falls back to workers.monthly_salary for every month.
+  const [salRates, setSalRates] = useState([]);
+  useEffect(() => {
+    supabase.from("worker_salary_rates")
+      .select("worker_id, effective_from, monthly_salary")
+      .then(({ data: rows }) => setSalRates(rows || []))
+      .catch(() => {});
+  }, []);
+
   // Build per-worker payroll summary for selected month
   const payrollData = useMemo(() => {
-    return data.workers.filter(w => w.active && !NO_PAY_WORKERS.has(w.id)).map(w => {
+    // Effective monthly salary for a worker in the selected month: the latest
+    // rate whose effective_from is on/before the month end, else null.
+    const rateFor = (wid, monthKey) => {
+      const end = `${monthKey}-31`;
+      const rows = salRates
+        .filter(r => r.worker_id === wid && String(r.effective_from) <= end)
+        .sort((a, b) => String(a.effective_from) < String(b.effective_from) ? -1 : 1);
+      return rows.length ? Number(rows[rows.length - 1].monthly_salary) : null;
+    };
+    return data.workers.filter(w => w.active && !NO_PAY_WORKERS.has(w.id)).map(w0 => {
+      const eff = rateFor(w0.id, selectedMonth);
+      const w = eff != null ? { ...w0, monthlySalary: eff } : w0;
       const monthRecords = data.attendance.filter(r =>
         r.workerId === w.id &&
         r.date.startsWith(selectedMonth) &&
@@ -6351,7 +6374,7 @@ function Payroll({ data, update, refresh }) {
         dayLog,
       };
     });
-  }, [data.workers, data.attendance, selectedMonth]);
+  }, [data.workers, data.attendance, selectedMonth, salRates]);
 
   const totals = useMemo(() => {
     return payrollData.reduce((acc, p) => {
