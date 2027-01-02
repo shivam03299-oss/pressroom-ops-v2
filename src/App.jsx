@@ -18950,7 +18950,7 @@ const H2HR_FACTORY_CSS = `
 .fac-thumb { width: 40px; height: 40px; border-radius: 8px; object-fit: cover; background: var(--bg-input); border: 1px solid var(--border); flex: 0 0 auto; }
 .fac-thumb-ph { display: flex; align-items: center; justify-content: center; color: var(--text-dim); }
 .fac-meta { min-width: 0; }
-.fac-name { font-weight: 650; font-size: 12.5px; color: var(--text-strong, var(--text)); line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fac-name { font-weight: 650; font-size: 12.5px; color: var(--text-strong, var(--text)); line-height: 1.3; overflow-wrap: anywhere; word-break: break-word; }
 .fac-sub { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .fac-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; justify-self: center; }
@@ -23201,6 +23201,14 @@ html, body { -webkit-tap-highlight-color: transparent; }
 .ptd-make.ship b { color: var(--ink-green); }
 .ptd-make small { font-family: var(--font-mono); font-size: 8px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; color: var(--text-muted); }
 .ptd-empty { padding: 48px; text-align: center; color: var(--text-muted); }
+
+@media (max-width: 640px) {
+  .ptd-stat { flex-basis: 45%; }
+  .ptd-row-title { flex: 0 0 150px; width: 150px; white-space: normal; }
+  .ptd-table .c-prod { min-width: 190px; }
+  .ptd-prodcell .nm { font-size: 11.5px; white-space: normal; }
+  .ptd-table .c-size { width: 40px; min-width: 40px; }
+}
 
 /* excel-style grid for To Produce */
 .ptd-tablewrap { border: 1px solid var(--border); border-radius: 12px; overflow-x: auto; background: var(--bg-panel); }
