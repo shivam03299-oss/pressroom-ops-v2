@@ -18136,6 +18136,13 @@ const BKO_STATUS = [
   { id: "completed",     label: "Completed",      tone: "#0f7a4a", bg: "#e8f7ef" },
 ];
 const bkoStat = (id) => BKO_STATUS.find((s) => s.id === id) || BKO_STATUS[0];
+// Per line-item progress — "what's done and what's not" inside an order.
+const BKO_ITEM_STATUS = [
+  { id: "pending",       label: "Not done",      tone: "#b4540a", bg: "#fff4e8" },
+  { id: "in_production", label: "In Production",  tone: "#1d4ed8", bg: "#eaf1ff" },
+  { id: "done",          label: "Done",           tone: "#0f7a4a", bg: "#e8f7ef" },
+];
+const bkoItemStat = (id) => BKO_ITEM_STATUS.find((s) => s.id === id) || BKO_ITEM_STATUS[0];
 const bkoNum = (v) => {
   if (v == null || v === "") return 0;
   const n = Number(String(v).replace(/[^0-9.\-]/g, ""));
@@ -18363,6 +18370,11 @@ function BulkOrders({ isAdmin, profile }) {
     setOrders((prev) => prev.filter((x) => x.id !== o.id));
   };
   const toggle = (id) => setExpanded((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const setItemStatus = async (itemId, status) => {
+    setItems((prev) => prev.map((it) => (it.id === itemId ? { ...it, status } : it)));
+    const { error } = await supabase.from("bulk_order_items").update({ status }).eq("id", itemId);
+    if (error) { setErr(error.message); load(); }
+  };
 
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -18408,7 +18420,9 @@ function BulkOrders({ isAdmin, profile }) {
         .bko-c{text-align:center}.bko-r{text-align:right}
         .bko-sel{border:1px solid #ddd;border-radius:8px;padding:6px 8px;font-size:12.5px;font-weight:600;cursor:pointer}
         .bko-items{margin-top:7px;border-left:2px solid #eee;padding-left:9px}
-        .bko-items .it{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:#555;padding:2px 0}
+        .bko-items .it{display:flex;justify-content:space-between;align-items:center;gap:10px;font-size:12px;color:#555;padding:3px 0}
+        .bko-it-nm{flex:1}
+        .bko-isel{border:1px solid #ddd;border-radius:7px;padding:3px 7px;font-size:11px;font-weight:600;cursor:pointer;flex:0 0 auto}
         .bko-link{color:#2563eb;cursor:pointer;font-size:11.5px;font-weight:600}
         .bko-del{color:#c0392b;cursor:pointer;background:none;border:0;padding:4px}
         .bko-err{background:#fdecea;color:#b71c1c;border:1px solid #f5c6cb;border-radius:10px;padding:10px 12px;font-size:13px;margin:10px 0}
@@ -18504,6 +18518,7 @@ function BulkOrders({ isAdmin, profile }) {
             {shown.map((o) => {
               const its = itemsByOrder.get(o.id) || [];
               const open = expanded.has(o.id);
+              const doneItems = its.filter((i) => (i.status || "pending") === "done").length;
               const st = bkoStat(o.status);
               return (
                 <tr key={o.id}>
@@ -18514,8 +18529,23 @@ function BulkOrders({ isAdmin, profile }) {
                     {o.source_file ? <div className="bko-sub" style={{ opacity: .7 }}>{o.source_file}</div> : null}
                   </td>
                   <td>
-                    <div className="bko-sub">{its.length} line{its.length === 1 ? "" : "s"}{its.length ? <span className="bko-link" style={{ marginLeft: 6 }} onClick={() => toggle(o.id)}>{open ? "hide" : "view"}</span> : null}</div>
-                    {open && <div className="bko-items">{its.map((it) => <div key={it.id} className="it"><span>{it.product || "—"}{it.size ? ` · ${it.size}` : ""}</span><span>× {it.qty}{it.amount ? ` · ${bkoInr(it.amount)}` : ""}</span></div>)}</div>}
+                    <div className="bko-sub">
+                      {its.length} line{its.length === 1 ? "" : "s"}
+                      {its.length ? <> · <strong style={{ color: doneItems === its.length ? "#0f7a4a" : "#b4540a" }}>{doneItems}/{its.length} done</strong></> : null}
+                      {its.length ? <span className="bko-link" style={{ marginLeft: 6 }} onClick={() => toggle(o.id)}>{open ? "hide" : "view"}</span> : null}
+                    </div>
+                    {open && <div className="bko-items">{its.map((it) => {
+                      const ist = bkoItemStat(it.status || "pending");
+                      return (
+                        <div key={it.id} className="it">
+                          <span className="bko-it-nm">{it.product || "—"}{it.size ? ` · ${it.size}` : ""} <span style={{ color: "#999" }}>× {it.qty}{it.amount ? ` · ${bkoInr(it.amount)}` : ""}</span></span>
+                          <select className="bko-isel" value={it.status || "pending"} onChange={(e) => setItemStatus(it.id, e.target.value)}
+                            style={{ color: ist.tone, background: ist.bg, borderColor: ist.bg }}>
+                            {BKO_ITEM_STATUS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                          </select>
+                        </div>
+                      );
+                    })}</div>}
                   </td>
                   <td className="bko-c">{(o.total_qty || 0).toLocaleString("en-IN")}</td>
                   <td className="bko-r">{o.total_amount ? bkoInr(o.total_amount) : "—"}</td>
