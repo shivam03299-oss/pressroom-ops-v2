@@ -18211,6 +18211,8 @@ const BKO_ITEM_STATUS = [
   { id: "done",          label: "Done",           tone: "#0f7a4a", bg: "#e8f7ef" },
 ];
 const bkoItemStat = (id) => BKO_ITEM_STATUS.find((s) => s.id === id) || BKO_ITEM_STATUS[0];
+const BKO_SIZE_ORDER = ["XS", "S", "M", "L", "XL", "XXL", "XXXL", "2XL", "3XL", "4XL"];
+const bkoSizeRank = (s) => { const i = BKO_SIZE_ORDER.indexOf(String(s || "").toUpperCase().trim()); return i < 0 ? 99 : i; };
 const bkoNum = (v) => {
   if (v == null || v === "") return 0;
   const n = Number(String(v).replace(/[^0-9.\-]/g, ""));
@@ -18533,6 +18535,19 @@ function BulkOrders({ isAdmin, profile }) {
         .bko-doneinput input{width:56px;padding:5px 7px;border:1px solid #ccd;border-radius:8px;font-size:14px;font-weight:700;text-align:center;color:#111}
         .bko-done{font-size:12px;font-weight:700;color:#0f7a4a;white-space:nowrap}
         .bko-left{font-size:11.5px;color:#b4540a;white-space:nowrap}
+        .bko-prodgrid{background:#fafafa;border:1px solid #eee;border-radius:10px;padding:10px 12px}
+        .bko-prodgrid.is-done{background:#f1faf4;border-color:#cdeadb}
+        .bko-pg-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+        .bko-pg-nm{font-size:13px;font-weight:700;color:#222}
+        .bko-pg-done{font-size:11.5px;font-weight:600}
+        .bko-sizes{display:flex;flex-wrap:wrap;gap:8px}
+        .bko-sz{flex:1 1 80px;min-width:74px;background:#fff;border:1px solid #e6e6e6;border-radius:8px;padding:7px 8px;text-align:center}
+        .bko-sz.is-done{background:#eefaf2;border-color:#bfe6cf}
+        .bko-sz-l{font-size:12px;font-weight:800;letter-spacing:.03em;color:#111}
+        .bko-sz-ord{font-size:10px;color:#888;margin:2px 0 5px}
+        .bko-sz-in{width:100%;padding:5px 4px;border:1px solid #ccd;border-radius:6px;font-size:14px;font-weight:700;text-align:center;color:#111}
+        .bko-sz-done{font-size:10.5px;font-weight:700;color:#0f7a4a;margin-top:4px}
+        .bko-sz-left{font-size:10px;color:#b4540a;margin-top:4px}
         @media(max-width:640px){
           .bko-stat{min-width:45%}
           .bko-table thead{display:none}
@@ -18622,6 +18637,15 @@ function BulkOrders({ isAdmin, profile }) {
             const totalPcs = its.reduce((s, i) => s + (i.qty || 0), 0) || o.total_qty || 0;
             const donePcs = its.reduce((s, i) => s + Math.min(i.done_qty || 0, i.qty || 0), 0);
             const pct = totalPcs ? Math.round((donePcs / totalPcs) * 100) : 0;
+            // Group line items by product (so size-wise lines show as one grid).
+            const groups = [];
+            const gmap = new Map();
+            for (const it of its) {
+              let g = gmap.get(it.product || "—");
+              if (!g) { g = { product: it.product || "—", items: [] }; gmap.set(it.product || "—", g); groups.push(g); }
+              g.items.push(it);
+            }
+            const productCount = groups.length;
             return (
               <div key={o.id} className="bko-card">
                 <div className="bko-card-top">
@@ -18631,7 +18655,7 @@ function BulkOrders({ isAdmin, profile }) {
                       {o.brand ? <span className="bko-brand">{o.brand}</span> : null}
                     </div>
                     <div className="bko-sub">
-                      {[o.order_ref && o.buyer ? o.buyer : null, `${its.length} product${its.length === 1 ? "" : "s"}`, `${totalPcs.toLocaleString("en-IN")} pcs`, o.due_date ? `due ${o.due_date}` : null].filter(Boolean).join(" · ")}
+                      {[o.order_ref && o.buyer ? o.buyer : null, `${productCount} product${productCount === 1 ? "" : "s"}`, `${totalPcs.toLocaleString("en-IN")} pcs`, o.due_date ? `due ${o.due_date}` : null].filter(Boolean).join(" · ")}
                     </div>
                   </div>
                   <div className="bko-card-act">
@@ -18649,20 +18673,48 @@ function BulkOrders({ isAdmin, profile }) {
                 </div>
                 {open && (
                   <div className="bko-prods">
-                    {its.map((it) => {
-                      const q = it.qty || 0;
-                      const dq = Math.min(it.done_qty || 0, q);
-                      const isDone = q > 0 && dq >= q;
+                    {groups.map((g) => {
+                      const gOrd = g.items.reduce((s, x) => s + (x.qty || 0), 0);
+                      const gDone = g.items.reduce((s, x) => s + Math.min(x.done_qty || 0, x.qty || 0), 0);
+                      const gAllDone = gOrd > 0 && gDone >= gOrd;
+                      const hasSize = g.items.some((x) => x.size);
+                      if (!hasSize) {
+                        const it = g.items[0];
+                        const q = it.qty || 0, dq = Math.min(it.done_qty || 0, q), isDone = q > 0 && dq >= q;
+                        return (
+                          <div key={g.product} className={"bko-prod" + (isDone ? " is-done" : "")}>
+                            <div className="bko-prod-nm">{g.product}</div>
+                            <div className="bko-prod-log">
+                              <span className="bko-ord">ORD <b>{q}</b></span>
+                              <label className="bko-doneinput">DONE
+                                <input type="number" min="0" max={q || undefined} value={it.done_qty || 0}
+                                  onChange={(e) => setItemDone(it, e.target.value)} onFocus={(e) => e.target.select()} />
+                              </label>
+                              {isDone ? <span className="bko-done">✓ done</span> : <span className="bko-left">{q - dq} to go</span>}
+                            </div>
+                          </div>
+                        );
+                      }
+                      const sizes = [...g.items].sort((a, b) => bkoSizeRank(a.size) - bkoSizeRank(b.size));
                       return (
-                        <div key={it.id} className={"bko-prod" + (isDone ? " is-done" : "")}>
-                          <div className="bko-prod-nm">{it.product || "—"}{it.size ? ` · ${it.size}` : ""}</div>
-                          <div className="bko-prod-log">
-                            <span className="bko-ord">ORD <b>{q}</b></span>
-                            <label className="bko-doneinput">DONE
-                              <input type="number" min="0" max={q || undefined} value={it.done_qty || 0}
-                                onChange={(e) => setItemDone(it, e.target.value)} onFocus={(e) => e.target.select()} />
-                            </label>
-                            {isDone ? <span className="bko-done">✓ done</span> : <span className="bko-left">{q - dq} to go</span>}
+                        <div key={g.product} className={"bko-prodgrid" + (gAllDone ? " is-done" : "")}>
+                          <div className="bko-pg-head">
+                            <span className="bko-pg-nm">{g.product}</span>
+                            <span className="bko-pg-done" style={{ color: gAllDone ? "#0f7a4a" : "#b4540a" }}>{gDone}/{gOrd} done</span>
+                          </div>
+                          <div className="bko-sizes">
+                            {sizes.map((it) => {
+                              const q = it.qty || 0, dq = Math.min(it.done_qty || 0, q), isDone = q > 0 && dq >= q;
+                              return (
+                                <div key={it.id} className={"bko-sz" + (isDone ? " is-done" : "")}>
+                                  <div className="bko-sz-l">{it.size || "—"}</div>
+                                  <div className="bko-sz-ord">ORD {q}</div>
+                                  <input className="bko-sz-in" type="number" min="0" max={q || undefined} value={it.done_qty || 0}
+                                    onChange={(e) => setItemDone(it, e.target.value)} onFocus={(e) => e.target.select()} />
+                                  {isDone ? <div className="bko-sz-done">✓ done</div> : <div className="bko-sz-left">{q - dq} left</div>}
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
                       );
