@@ -17715,6 +17715,7 @@ function ProductionToBeDone({ isAdmin }) {
   const [q, setQ] = useState("");
   const [syncing, setSyncing] = useState(false);
   const [slipMsg, setSlipMsg] = useState(null);
+  const [copiedIds, setCopiedIds] = useState(false);
   useEffect(() => { localStorage.setItem("ptd_tab", tab); }, [tab]);
   useEffect(() => { localStorage.setItem("ptd_brand", brand); }, [brand]);
   useEffect(() => { localStorage.setItem("ptd_mode", mode); }, [mode]);
@@ -17844,6 +17845,15 @@ function ProductionToBeDone({ isAdmin }) {
     finally { setSlipMsg(null); }
   };
 
+  const copyShipIds = async () => {
+    // Clean order IDs: "SX 238680" → "238680", "#4521" → "4521"
+    const ids = shownShip.map((o) => String(o.order_name || "").replace(/^SX\s*/i, "").replace(/^#/, "").trim()).filter(Boolean);
+    try {
+      await navigator.clipboard.writeText(ids.join("\n"));
+      setCopiedIds(true); setTimeout(() => setCopiedIds(false), 1600);
+    } catch { setErr("Copy failed — clipboard blocked by the browser."); }
+  };
+
   const syncNow = async () => {
     setSyncing(true); setErr(null);
     try {
@@ -17885,6 +17895,11 @@ function ProductionToBeDone({ isAdmin }) {
         {tab === "ship" && shownShip.length > 0 && (
           <button className="ptd-sync" onClick={downloadSlips} disabled={!!slipMsg} title="One PDF with a packing slip for every order listed below.">
             <Download size={13} /> {slipMsg ? slipMsg.toUpperCase() + "…" : `DOWNLOAD ALL SLIPS (${shownShip.length})`}
+          </button>
+        )}
+        {tab === "ship" && shownShip.length > 0 && (
+          <button className="ptd-sync" onClick={copyShipIds} title="Copy every order ID in this list (one per line) to the clipboard.">
+            {copiedIds ? <><Check size={13} /> COPIED ({shownShip.length})</> : <><ClipboardCopy size={13} /> COPY IDS ({shownShip.length})</>}
           </button>
         )}
         <div className="filter-summary">
