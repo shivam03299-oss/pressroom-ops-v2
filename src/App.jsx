@@ -1157,6 +1157,11 @@ const SUNDAY_WAGE_WORKERS = new Set(["w1", "w3", "w7", "w12"]);
 // Attendance; they just never show on the Payroll page.
 const NO_PAY_WORKERS = new Set(["w6"]);
 
+// Workers whose salary is funded by Hashway, not Aviva. They still show on the
+// Payroll page (attendance, OT etc.) but are flagged "Paid by Hashway" so the
+// amount isn't counted as an Aviva payout. Jai, Anshika, Zaid, Ridhima, Sushil.
+const HASHWAY_PAID_WORKERS = new Set(["w1", "w11", "w17", "w1796209217289", "w1798538095757"]);
+
 // Returns OT minutes for a single attendance record under the weekday
 // rule only. Sundays return 0 here because they're paid as a fixed
 // day-wage bonus computed separately in the Payroll component, not
@@ -6522,7 +6527,15 @@ function Payroll({ data, update, refresh }) {
                 <div className="pc-worker">
                   <div className="pc-avatar">{p.worker.name.slice(0, 2).toUpperCase()}</div>
                   <div>
-                    <div className="pc-name">{p.worker.name}</div>
+                    <div className="pc-name">
+                      {p.worker.name}
+                      {HASHWAY_PAID_WORKERS.has(p.worker.id) && (
+                        <span title="This worker's salary is paid by Hashway, not Aviva."
+                          style={{ marginLeft: 8, fontSize: 10, fontWeight: 700, letterSpacing: ".04em", color: "#1d4ed8", background: "#eaf1ff", border: "1px solid #c7d9ff", borderRadius: 999, padding: "2px 8px", verticalAlign: "middle", whiteSpace: "nowrap" }}>
+                          PAID BY HASHWAY
+                        </span>
+                      )}
+                    </div>
                     <div className="pc-role">{p.worker.role}</div>
                   </div>
                 </div>
