@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import {
-  LayoutDashboard, Users, Printer, ClipboardList, Warehouse, TrendingUp, Factory,
+  LayoutDashboard, Users, Printer, ClipboardList, Warehouse, TrendingUp, Factory, Boxes,
   LogIn, LogOut, Plus, Trash2, Edit3, Check, X, AlertTriangle, Package,
   Clock, IndianRupee, ArrowUpRight, ArrowDownRight, Search, Shirt,
   Calendar, ChevronRight, Activity, MapPin, List, Wallet, Truck, BarChart3, RotateCcw, Send,
@@ -1428,7 +1428,7 @@ function LoginPage() {
 // rewrite serves index.html for all of these). No router lib — we read
 // the pathname on mount and pushState on navigation.
 const ADMIN_PAGE_IDS = new Set([
-  "dashboard", "attendance", "production", "tobeproduced", "orders", "printorders", "rtoinventory", "clientorders", "clients",
+  "dashboard", "attendance", "production", "tobeproduced", "bulkorders", "orders", "printorders", "rtoinventory", "clientorders", "clients",
   "catalog", "clientproducts", "createproduct", "enquiries", "dailyorders", "warehouse", "hashway2hr", "expressinv",
   "factoryinv", "payroll", "pnl", "yorakupnl", "bankimport", "ledger", "insights", "hashway",
   "myprofile", "team", "support",
@@ -1559,6 +1559,7 @@ function AuthenticatedApp({ profile, userEmail }) {
     production:   <Production   data={data} update={update} refresh={refresh} profile={profile} isAdmin={isAdmin} range={range} />,
     prodlog:      <ProductionLog profile={profile} isAdmin={isAdmin} />,
     tobeproduced: (isAdmin || ["w9"].includes(profile?.worker_id)) ? <ProductionToBeDone isAdmin={isAdmin} /> : <div className="empty panel">Access denied.</div>,
+    bulkorders:   (isAdmin || ["w9", "w10"].includes(profile?.worker_id)) ? <BulkOrders isAdmin={isAdmin} profile={profile} /> : <div className="empty panel">Access denied.</div>,
     orders:       (
       <div>
         <PageHeader title="Orders" sub="client label-upload orders · production → pack → dispatch" />
@@ -1701,6 +1702,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile, open, onNav }) {
     { id: "codremit",   label: "COD Remittance",  icon: Send,            admin: true  },
     { id: "prodlog",    label: "Production Log",  icon: Printer,         admin: false },
     { id: "tobeproduced", label: "Production To Be Done", icon: Factory, prodStaff: true },
+    { id: "bulkorders", label: "Bulk Orders", icon: Boxes, bulkStaff: true },
     { id: "support",    label: "Support Tickets", icon: MessageSquare,   enquiryStaff: true },
     { id: "clients",    label: "Clients",         icon: Users,           admin: true  },
     { id: "connectstore", label: "Connect Store", icon: ExternalLink,    admin: true  },
@@ -1734,6 +1736,8 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile, open, onNav }) {
     if (n.hashwayCall && !isAdmin && !["w6"].includes(profile?.worker_id)) return false;
     // Production To Be Done: admins + factory supervisor (Nitin/w9).
     if (n.prodStaff && !isAdmin && !["w9"].includes(profile?.worker_id)) return false;
+    // Bulk Orders: admins + factory supervisors (Nitin/w9, Jahangir/w10).
+    if (n.bulkStaff && !isAdmin && !["w9", "w10"].includes(profile?.worker_id)) return false;
     return true;
   });
   return (
@@ -18053,6 +18057,362 @@ function ProductionToBeDone({ isAdmin }) {
             </tbody>
           </table>
         </div>
+      )}
+    </div>
+  );
+}
+
+// ── Bulk Orders ───────────────────────────────────────────────────────────
+// Wholesale / PFI bulk orders: upload an Excel/CSV, parse rows into orders +
+// line items, then track each order through Pending → In Production → Ready →
+// Completed. Admin + factory supervisors (Nitin/w9, Jahangir/w10).
+const BKO_STATUS = [
+  { id: "pending",       label: "Pending",       tone: "#b4540a", bg: "#fff4e8" },
+  { id: "in_production", label: "In Production",  tone: "#1d4ed8", bg: "#eaf1ff" },
+  { id: "ready",         label: "Ready",          tone: "#7c3aed", bg: "#f3ecff" },
+  { id: "completed",     label: "Completed",      tone: "#0f7a4a", bg: "#e8f7ef" },
+];
+const bkoStat = (id) => BKO_STATUS.find((s) => s.id === id) || BKO_STATUS[0];
+const bkoNum = (v) => {
+  if (v == null || v === "") return 0;
+  const n = Number(String(v).replace(/[^0-9.\-]/g, ""));
+  return Number.isFinite(n) ? n : 0;
+};
+const bkoInr = (n) => "₹" + Math.round(Number(n) || 0).toLocaleString("en-IN");
+const bkoDate = (v) => {
+  if (!v) return null;
+  if (v instanceof Date && !isNaN(v)) return v.toISOString().slice(0, 10);
+  const s = String(v).trim();
+  const d = new Date(s);
+  if (!isNaN(d) && /\d{4}/.test(s)) return d.toISOString().slice(0, 10);
+  return null;
+};
+
+// Map a normalised header cell to a known field.
+function bkoField(h) {
+  const s = String(h || "").toLowerCase().trim();
+  if (!s) return null;
+  if (/\b(po|pfi|order\s*(no|number|id|#|ref)|ref(erence)?|invoice)\b/.test(s)) return "order_ref";
+  if (/\b(brand)\b/.test(s)) return "brand";
+  if (/\b(buyer|client|customer|party|company|account|name)\b/.test(s)) return "buyer";
+  if (/\b(product|item|style|design|descripti|particular|garment|sku|fabric)\b/.test(s)) return "product";
+  if (/\b(size|sizes)\b/.test(s)) return "size";
+  if (/\b(qty|quantity|pcs|pieces|nos|units|pc)\b/.test(s)) return "qty";
+  if (/\b(rate|price|unit\s*price|mrp|cost)\b/.test(s)) return "rate";
+  if (/\b(amount|total|value|net|sum)\b/.test(s)) return "amount";
+  if (/\b(due|delivery|dispatch|deadline|date|eta)\b/.test(s)) return "due_date";
+  return null;
+}
+
+function BulkOrders({ isAdmin, profile }) {
+  const [orders, setOrders] = useState(null);
+  const [items, setItems] = useState([]);
+  const [err, setErr] = useState(null);
+  const [filter, setFilter] = useState("all");
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(null); // { fileName, orders:[{order_ref,buyer,brand,due_date,items:[]}], headers }
+  const [expanded, setExpanded] = useState(() => new Set());
+
+  const load = useCallback(async () => {
+    setErr(null);
+    const [o, it] = await Promise.all([
+      supabase.from("bulk_orders").select("*").order("created_at", { ascending: false }),
+      supabase.from("bulk_order_items").select("*").order("position", { ascending: true }),
+    ]);
+    if (o.error) { setErr(o.error.message); return; }
+    setOrders(o.data || []);
+    setItems(it.data || []);
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const itemsByOrder = useMemo(() => {
+    const m = new Map();
+    for (const it of items) { if (!m.has(it.bulk_order_id)) m.set(it.bulk_order_id, []); m.get(it.bulk_order_id).push(it); }
+    return m;
+  }, [items]);
+
+  // ── Parse an uploaded Excel/CSV into a preview ──────────────────────────
+  const onFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setBusy(true); setErr(null);
+    try {
+      const XLSX = await import("xlsx");
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array", cellDates: true });
+      const ws = wb.Sheets[wb.SheetNames[0]];
+      const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", blankrows: false });
+      if (!aoa.length) throw new Error("The sheet is empty.");
+      // Find the header row: the first row where ≥2 cells map to known fields.
+      let hdrRow = 0, best = 0;
+      for (let i = 0; i < Math.min(aoa.length, 15); i++) {
+        const hits = aoa[i].filter((c) => bkoField(c)).length;
+        if (hits > best) { best = hits; hdrRow = i; }
+      }
+      if (best < 1) throw new Error("Couldn't find recognisable columns (buyer, product, qty…). Check the sheet's header row.");
+      const headerCells = aoa[hdrRow];
+      const colMap = {};
+      headerCells.forEach((h, idx) => { const f = bkoField(h); if (f && colMap[f] == null) colMap[f] = idx; });
+      const get = (row, f) => (colMap[f] != null ? row[colMap[f]] : "");
+
+      // Build line rows, then group into orders.
+      const lineRows = [];
+      for (let i = hdrRow + 1; i < aoa.length; i++) {
+        const row = aoa[i];
+        if (!row || row.every((c) => String(c).trim() === "")) continue;
+        const product = String(get(row, "product") || "").trim();
+        const buyer = String(get(row, "buyer") || "").trim();
+        const ref = String(get(row, "order_ref") || "").trim();
+        const qty = bkoNum(get(row, "qty"));
+        const rate = bkoNum(get(row, "rate"));
+        let amount = bkoNum(get(row, "amount"));
+        if (!amount && qty && rate) amount = qty * rate;
+        if (!product && !buyer && !ref && !qty) continue; // junk row
+        lineRows.push({
+          order_ref: ref, buyer, brand: String(get(row, "brand") || "").trim(),
+          product, size: String(get(row, "size") || "").trim(),
+          qty, rate, amount, due_date: bkoDate(get(row, "due_date")),
+        });
+      }
+      if (!lineRows.length) throw new Error("No data rows found under the header.");
+
+      // Grouping: by order_ref when present; empty-ref rows attach to the
+      // order above (merged-cell PFI sheets); otherwise each row is its own order.
+      const hasRef = colMap.order_ref != null;
+      const grouped = [];
+      const byKey = new Map();
+      let lastKey = null;
+      lineRows.forEach((r, idx) => {
+        let key;
+        if (hasRef) key = r.order_ref || lastKey || "row-" + idx;
+        else key = r.buyer ? "buyer:" + r.buyer + ":" + (r.due_date || "") : "row-" + idx;
+        lastKey = key;
+        let g = byKey.get(key);
+        if (!g) {
+          g = { order_ref: r.order_ref, buyer: r.buyer, brand: r.brand, due_date: r.due_date, items: [] };
+          byKey.set(key, g); grouped.push(g);
+        }
+        if (r.buyer && !g.buyer) g.buyer = r.buyer;
+        if (r.brand && !g.brand) g.brand = r.brand;
+        if (r.due_date && !g.due_date) g.due_date = r.due_date;
+        g.items.push({ product: r.product, size: r.size, qty: r.qty, rate: r.rate, amount: r.amount });
+      });
+      grouped.forEach((g) => {
+        g.total_qty = g.items.reduce((s, it) => s + (it.qty || 0), 0);
+        g.total_amount = g.items.reduce((s, it) => s + (it.amount || 0), 0);
+      });
+      setPreview({ fileName: file.name, orders: grouped, fields: Object.keys(colMap) });
+    } catch (e) {
+      setErr(e.message || String(e));
+    } finally { setBusy(false); }
+  };
+
+  const confirmImport = async () => {
+    if (!preview?.orders?.length) return;
+    setBusy(true); setErr(null);
+    try {
+      const who = profile?.name || profile?.worker_id || "admin";
+      const orderRows = preview.orders.map((g) => ({
+        order_ref: g.order_ref || null, buyer: g.buyer || "—", brand: g.brand || null,
+        total_qty: g.total_qty, total_amount: g.total_amount, due_date: g.due_date || null,
+        status: "pending", source_file: preview.fileName, created_by: who,
+      }));
+      const { data: ins, error } = await supabase.from("bulk_orders").insert(orderRows).select("id");
+      if (error) throw error;
+      const itemRows = [];
+      (ins || []).forEach((row, i) => {
+        (preview.orders[i].items || []).forEach((it, pos) => {
+          itemRows.push({ bulk_order_id: row.id, product: it.product || null, size: it.size || null,
+            qty: it.qty || 0, rate: it.rate || 0, amount: it.amount || 0, position: pos });
+        });
+      });
+      if (itemRows.length) {
+        const { error: ie } = await supabase.from("bulk_order_items").insert(itemRows);
+        if (ie) throw ie;
+      }
+      setPreview(null);
+      await load();
+    } catch (e) { setErr(e.message || String(e)); }
+    finally { setBusy(false); }
+  };
+
+  const setStatus = async (id, status) => {
+    setOrders((prev) => prev.map((o) => (o.id === id ? { ...o, status } : o)));
+    const { error } = await supabase.from("bulk_orders").update({ status, updated_at: new Date().toISOString() }).eq("id", id);
+    if (error) { setErr(error.message); load(); }
+  };
+  const remove = async (o) => {
+    if (!window.confirm(`Delete bulk order ${o.order_ref || o.buyer}? This removes its line items too.`)) return;
+    const { error } = await supabase.from("bulk_orders").delete().eq("id", o.id);
+    if (error) { setErr(error.message); return; }
+    setOrders((prev) => prev.filter((x) => x.id !== o.id));
+  };
+  const toggle = (id) => setExpanded((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
+
+  const shown = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return (orders || []).filter((o) => {
+      if (filter !== "all" && o.status !== filter) return false;
+      if (!needle) return true;
+      const its = itemsByOrder.get(o.id) || [];
+      return [o.order_ref, o.buyer, o.brand, ...its.map((i) => i.product)].filter(Boolean)
+        .some((x) => String(x).toLowerCase().includes(needle));
+    });
+  }, [orders, filter, q, itemsByOrder]);
+
+  const stats = useMemo(() => {
+    const s = { pending: 0, in_production: 0, ready: 0, completed: 0, qtyOpen: 0, amtOpen: 0 };
+    for (const o of orders || []) {
+      s[o.status] = (s[o.status] || 0) + 1;
+      if (o.status !== "completed") { s.qtyOpen += o.total_qty || 0; s.amtOpen += Number(o.total_amount) || 0; }
+    }
+    return s;
+  }, [orders]);
+
+  return (
+    <div className="bko">
+      <style>{`
+        .bko-stats{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+        .bko-stat{flex:1;min-width:120px;background:var(--card,#fff);border:1px solid var(--line,#eee);border-radius:12px;padding:12px 14px}
+        .bko-stat .n{font-size:22px;font-weight:700;line-height:1}
+        .bko-stat .l{font-size:11px;letter-spacing:.04em;text-transform:uppercase;color:#888;margin-top:5px}
+        .bko-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0 14px}
+        .bko-chips{display:flex;flex-wrap:wrap;gap:6px}
+        .bko-chip{border:1px solid var(--line,#e5e5e5);background:#fff;border-radius:999px;padding:5px 12px;font-size:12.5px;cursor:pointer;color:#444}
+        .bko-chip.on{background:#111;color:#fff;border-color:#111}
+        .bko-search{display:flex;align-items:center;gap:6px;border:1px solid var(--line,#e5e5e5);border-radius:10px;padding:6px 10px;background:#fff;min-width:180px}
+        .bko-search input{border:0;outline:0;font-size:13px;width:100%;background:transparent}
+        .bko-btn{display:inline-flex;align-items:center;gap:7px;background:#111;color:#fff;border:0;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:600;cursor:pointer}
+        .bko-btn.ghost{background:#fff;color:#111;border:1px solid #ddd}
+        .bko-table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line,#eee);border-radius:12px;overflow:hidden}
+        .bko-table th{font-size:10.5px;letter-spacing:.05em;text-transform:uppercase;color:#999;text-align:left;padding:10px 12px;border-bottom:1px solid #eee;font-weight:600}
+        .bko-table td{padding:11px 12px;border-bottom:1px solid #f1f1f1;font-size:13px;vertical-align:top}
+        .bko-table tr:last-child td{border-bottom:0}
+        .bko-ref{font-weight:700}
+        .bko-sub{color:#888;font-size:11.5px;margin-top:2px}
+        .bko-c{text-align:center}.bko-r{text-align:right}
+        .bko-sel{border:1px solid #ddd;border-radius:8px;padding:6px 8px;font-size:12.5px;font-weight:600;cursor:pointer}
+        .bko-items{margin-top:7px;border-left:2px solid #eee;padding-left:9px}
+        .bko-items .it{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:#555;padding:2px 0}
+        .bko-link{color:#2563eb;cursor:pointer;font-size:11.5px;font-weight:600}
+        .bko-del{color:#c0392b;cursor:pointer;background:none;border:0;padding:4px}
+        .bko-err{background:#fdecea;color:#b71c1c;border:1px solid #f5c6cb;border-radius:10px;padding:10px 12px;font-size:13px;margin:10px 0}
+        .bko-prev{background:#fff;border:1px solid #cdd9ff;border-radius:12px;padding:14px;margin:12px 0}
+        .bko-prev h4{margin:0 0 4px;font-size:15px}
+        .bko-empty{text-align:center;color:#999;padding:40px 10px;border:1px dashed #ddd;border-radius:12px;background:#fafafa}
+        @media(max-width:640px){
+          .bko-stat{min-width:45%}
+          .bko-table thead{display:none}
+          .bko-table,.bko-table tbody,.bko-table tr,.bko-table td{display:block;width:100%}
+          .bko-table tr{border-bottom:1px solid #eee;padding:8px 2px}
+          .bko-table td{border:0;padding:4px 10px}
+          .bko-table td.bko-c,.bko-table td.bko-r{text-align:left}
+        }
+      `}</style>
+      <PageHeader title="Bulk Orders" sub="wholesale / PFI orders · upload Excel · track Pending → In Production → Ready → Completed" />
+
+      <div className="bko-bar">
+        <label className="bko-btn" style={{ cursor: busy ? "wait" : "pointer" }}>
+          {busy ? <Loader2 size={15} className="spin" /> : <Upload size={15} />} Upload Excel / CSV
+          <input type="file" accept=".xlsx,.xls,.csv" onChange={onFile} disabled={busy} style={{ display: "none" }} />
+        </label>
+        <div className="bko-chips">
+          <span className={"bko-chip" + (filter === "all" ? " on" : "")} onClick={() => setFilter("all")}>All</span>
+          {BKO_STATUS.map((s) => (
+            <span key={s.id} className={"bko-chip" + (filter === s.id ? " on" : "")} onClick={() => setFilter(s.id)}>
+              {s.label}{stats[s.id] ? ` (${stats[s.id]})` : ""}
+            </span>
+          ))}
+        </div>
+        <div className="bko-search" style={{ marginLeft: "auto" }}>
+          <Search size={14} color="#999" />
+          <input placeholder="Search buyer, ref, product…" value={q} onChange={(e) => setQ(e.target.value)} />
+        </div>
+      </div>
+
+      {err && <div className="bko-err">{err}</div>}
+
+      {preview && (
+        <div className="bko-prev">
+          <h4>Preview · {preview.fileName}</h4>
+          <div className="bko-sub" style={{ marginBottom: 10 }}>
+            {preview.orders.length} order{preview.orders.length === 1 ? "" : "s"} ·{" "}
+            {preview.orders.reduce((s, o) => s + o.items.length, 0)} line items ·{" "}
+            {preview.orders.reduce((s, o) => s + o.total_qty, 0)} pcs · columns found: {preview.fields.join(", ") || "none"}
+          </div>
+          <table className="bko-table" style={{ marginBottom: 12 }}>
+            <thead><tr><th>Order</th><th>Items</th><th className="bko-c">Qty</th><th className="bko-r">Amount</th><th>Due</th></tr></thead>
+            <tbody>
+              {preview.orders.slice(0, 50).map((o, i) => (
+                <tr key={i}>
+                  <td><div className="bko-ref">{o.order_ref || o.buyer || "—"}</div>{o.buyer && o.order_ref ? <div className="bko-sub">{o.buyer}</div> : null}{o.brand ? <div className="bko-sub">{o.brand}</div> : null}</td>
+                  <td>{o.items.map((it, k) => <div key={k} className="bko-sub" style={{ fontSize: 12 }}>{it.product || "—"}{it.size ? ` · ${it.size}` : ""} × {it.qty}</div>)}</td>
+                  <td className="bko-c">{o.total_qty}</td>
+                  <td className="bko-r">{o.total_amount ? bkoInr(o.total_amount) : "—"}</td>
+                  <td>{o.due_date || "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {preview.orders.length > 50 && <div className="bko-sub">…and {preview.orders.length - 50} more (all will be imported).</div>}
+          <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+            <button className="bko-btn" onClick={confirmImport} disabled={busy}>{busy ? <Loader2 size={15} className="spin" /> : <CheckCircle2 size={15} />} Import {preview.orders.length} orders</button>
+            <button className="bko-btn ghost" onClick={() => setPreview(null)} disabled={busy}><X size={15} /> Cancel</button>
+          </div>
+        </div>
+      )}
+
+      <div className="bko-stats">
+        <div className="bko-stat"><div className="n">{(orders || []).length}</div><div className="l">Total orders</div></div>
+        <div className="bko-stat"><div className="n" style={{ color: bkoStat("pending").tone }}>{stats.pending + stats.in_production + stats.ready}</div><div className="l">Open</div></div>
+        <div className="bko-stat"><div className="n">{stats.qtyOpen.toLocaleString("en-IN")}</div><div className="l">Open pieces</div></div>
+        <div className="bko-stat"><div className="n">{bkoInr(stats.amtOpen)}</div><div className="l">Open value</div></div>
+        <div className="bko-stat"><div className="n" style={{ color: bkoStat("completed").tone }}>{stats.completed}</div><div className="l">Completed</div></div>
+      </div>
+
+      {orders == null ? (
+        <div className="bko-empty">Loading…</div>
+      ) : shown.length === 0 ? (
+        <div className="bko-empty">{orders.length === 0 ? "No bulk orders yet. Upload an Excel/CSV to get started." : "No orders match this filter."}</div>
+      ) : (
+        <table className="bko-table">
+          <thead>
+            <tr><th>Order</th><th>Items</th><th className="bko-c">Qty</th><th className="bko-r">Amount</th><th>Due</th><th>Status</th><th></th></tr>
+          </thead>
+          <tbody>
+            {shown.map((o) => {
+              const its = itemsByOrder.get(o.id) || [];
+              const open = expanded.has(o.id);
+              const st = bkoStat(o.status);
+              return (
+                <tr key={o.id}>
+                  <td>
+                    <div className="bko-ref">{o.order_ref || o.buyer || "—"}</div>
+                    {o.order_ref && o.buyer ? <div className="bko-sub">{o.buyer}</div> : null}
+                    {o.brand ? <div className="bko-sub">{o.brand}</div> : null}
+                    {o.source_file ? <div className="bko-sub" style={{ opacity: .7 }}>{o.source_file}</div> : null}
+                  </td>
+                  <td>
+                    <div className="bko-sub">{its.length} line{its.length === 1 ? "" : "s"}{its.length ? <span className="bko-link" style={{ marginLeft: 6 }} onClick={() => toggle(o.id)}>{open ? "hide" : "view"}</span> : null}</div>
+                    {open && <div className="bko-items">{its.map((it) => <div key={it.id} className="it"><span>{it.product || "—"}{it.size ? ` · ${it.size}` : ""}</span><span>× {it.qty}{it.amount ? ` · ${bkoInr(it.amount)}` : ""}</span></div>)}</div>}
+                  </td>
+                  <td className="bko-c">{(o.total_qty || 0).toLocaleString("en-IN")}</td>
+                  <td className="bko-r">{o.total_amount ? bkoInr(o.total_amount) : "—"}</td>
+                  <td>{o.due_date || "—"}</td>
+                  <td>
+                    <select className="bko-sel" value={o.status} onChange={(e) => setStatus(o.id, e.target.value)}
+                      style={{ color: st.tone, background: st.bg, borderColor: st.bg }}>
+                      {BKO_STATUS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                  </td>
+                  <td><button className="bko-del" onClick={() => remove(o)} title="Delete order"><Trash2 size={15} /></button></td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       )}
     </div>
   );
