@@ -6426,7 +6426,18 @@ function Payroll({ data, update, refresh }) {
     () => payrollData.reduce((s, p) => HASHWAY_PAID_WORKERS.has(p.worker.id) ? s : s + (advances[p.worker.id] || 0), 0),
     [payrollData, advances]
   );
-  const totalPending = totals.payable - totalAdvance;
+  // Salaries already marked paid this month (Aviva-funded workers only) — these
+  // come out of the pending figure so it shows what's still owed.
+  const totalPaid = useMemo(() => {
+    let sum = 0;
+    for (const p of payrollData) {
+      if (HASHWAY_PAID_WORKERS.has(p.worker.id)) continue;
+      const info = paidMap.get(p.worker.name);
+      if (info) sum += info.amount;
+    }
+    return sum;
+  }, [payrollData, paidMap]);
+  const totalPending = totals.payable - totalAdvance - totalPaid;
 
   // Generate month options — last 12 months + current.
   // `key` must use local-time components: toISOString() converts to UTC and
@@ -6539,19 +6550,29 @@ function Payroll({ data, update, refresh }) {
             <div className="pt-sub">funded by Hashway · not in Aviva totals</div>
           </div>
         )}
+        {totalPaid > 0 && (
+          <div className="pt-card">
+            <div className="pt-label">SALARIES PAID</div>
+            <div className="pt-val" style={{ color: "#0f7a4a" }}>−₹{totalPaid.toLocaleString("en-IN")}</div>
+            <div className="pt-sub">marked paid this month</div>
+          </div>
+        )}
         {isCurrentMonth && (
           <div className="pt-card">
             <div className="pt-label">PAYABLE TILL DATE</div>
-            <div className="pt-val">₹{(totals.accruedPayable - totalAdvance).toLocaleString("en-IN")}</div>
-            <div className="pt-sub">earned so far this month{totalAdvance > 0 ? ", net of advances" : ""}</div>
+            <div className="pt-val">₹{Math.max(0, totals.accruedPayable - totalAdvance - totalPaid).toLocaleString("en-IN")}</div>
+            <div className="pt-sub">earned so far{totalAdvance > 0 || totalPaid > 0 ? ", net of advances & paid" : ""}</div>
           </div>
         )}
         <div className="pt-card pt-total">
-          <div className="pt-label">{totalAdvance > 0 ? "TOTAL PENDING" : "TOTAL PAYABLE"} · {monthLabel.toUpperCase()}</div>
+          <div className="pt-label">{totalAdvance > 0 || totalPaid > 0 ? "TOTAL PENDING" : "TOTAL PAYABLE"} · {monthLabel.toUpperCase()}</div>
           <div className="pt-val">₹{totalPending.toLocaleString("en-IN")}</div>
           <div className="pt-sub">
-            {totalAdvance > 0
-              ? `₹${totals.payable.toLocaleString("en-IN")} earned − ₹${totalAdvance.toLocaleString("en-IN")} advances · ${isCurrentMonth ? "full month" : "final"}`
+            {totalAdvance > 0 || totalPaid > 0
+              ? [`₹${totals.payable.toLocaleString("en-IN")} earned`,
+                 totalAdvance > 0 ? `− ₹${totalAdvance.toLocaleString("en-IN")} advances` : null,
+                 totalPaid > 0 ? `− ₹${totalPaid.toLocaleString("en-IN")} paid` : null,
+                 isCurrentMonth ? "· full month" : "· final"].filter(Boolean).join(" ")
               : (isCurrentMonth ? "full month at today's attendance" : "final")}
           </div>
         </div>
