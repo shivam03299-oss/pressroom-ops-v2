@@ -6201,6 +6201,27 @@ function Payroll({ data, update, refresh }) {
   };
   const advanceOf = (wid) => advances[wid] || 0;
 
+  // Which workers' salary for the selected month is already marked paid — a
+  // "Salaries" expense exists labelled "<name> · <month> salary". Gives the
+  // card a PAID badge so it's obvious the action worked (and blocks re-paying).
+  const [paidMap, setPaidMap] = useState(new Map()); // name -> { ids:[], amount }
+  const loadPaid = useCallback(async () => {
+    try {
+      const { data: rows } = await supabase.from("expenses")
+        .select("id, label, amount").eq("category", "Salaries")
+        .ilike("label", `% · ${selectedMonth} salary%`);
+      const m = new Map();
+      for (const r of rows || []) {
+        const nm = String(r.label || "").split(" · ")[0].trim();
+        const cur = m.get(nm) || { ids: [], amount: 0 };
+        cur.ids.push(r.id); cur.amount += Number(r.amount) || 0;
+        m.set(nm, cur);
+      }
+      setPaidMap(m);
+    } catch { setPaidMap(new Map()); }
+  }, [selectedMonth]);
+  useEffect(() => { loadPaid(); }, [loadPaid]);
+
   // Month-effective base salaries. workers.monthly_salary is the CURRENT rate;
   // worker_salary_rates holds dated raises so past months keep the old pay
   // (a raise effective from a given month doesn't rewrite earlier months).
@@ -6443,9 +6464,22 @@ function Payroll({ data, update, refresh }) {
     };
     try {
       await insertRow("expenses", entry);
+      await loadPaid();
       refresh();
       setPaidOpen(null);
     } catch (e) { alert("Failed to mark paid: " + e.message); }
+  };
+
+  // Undo a salary payment (also cleans accidental duplicates — removes every
+  // "<name> · <month> salary" expense for that worker/month).
+  const undoPaid = async (worker, info) => {
+    if (!info?.ids?.length) return;
+    if (!window.confirm(`Undo the ${monthLabel} salary payment for ${worker.name} (₹${info.amount.toLocaleString("en-IN")})? This removes it from P&L expenses.`)) return;
+    try {
+      for (const id of info.ids) { const { error } = await supabase.from("expenses").delete().eq("id", id); if (error) throw error; }
+      await loadPaid();
+      refresh();
+    } catch (e) { alert("Undo failed: " + e.message); }
   };
 
   const [y, m] = selectedMonth.split("-").map(Number);
@@ -6536,6 +6570,8 @@ function Payroll({ data, update, refresh }) {
           const paying = paidOpen === p.worker.id;
           const adv = advanceOf(p.worker.id);
           const pending = p.payable - adv;
+          const paidInfo = paidMap.get(p.worker.name);
+          const isPaid = !!paidInfo;
           const tillDate = p.accruedPayable - adv;
           return (
             <section key={p.worker.id} className="panel payroll-card">
@@ -6607,8 +6643,11 @@ function Payroll({ data, update, refresh }) {
                     </div>
                   )}
                   <div className="pc-stat pc-payable">
-                    <div className="pc-stat-label">{adv > 0 ? "PENDING" : "PAYABLE"}</div>
-                    <div className="pc-stat-val pc-payable-val">₹{pending.toLocaleString("en-IN")}</div>
+                    <div className="pc-stat-label">
+                      {adv > 0 ? "PENDING" : "PAYABLE"}
+                      {isPaid && <span style={{ marginLeft: 6, fontSize: 9.5, fontWeight: 700, letterSpacing: ".04em", color: "#0f7a4a", background: "#e8f7ef", border: "1px solid #bfe6cf", borderRadius: 999, padding: "1px 7px", verticalAlign: "middle" }}>✓ PAID</span>}
+                    </div>
+                    <div className="pc-stat-val pc-payable-val" style={isPaid ? { color: "#0f7a4a" } : undefined}>₹{pending.toLocaleString("en-IN")}</div>
                     {adv > 0 ? (
                       <div className="pc-stat-sub">₹{p.payable.toLocaleString("en-IN")} − ₹{adv.toLocaleString("en-IN")} adv</div>
                     ) : isCurrentMonth && (
@@ -6627,9 +6666,17 @@ function Payroll({ data, update, refresh }) {
                   <button className="btn-ghost sm" onClick={() => generatePayslipPDF({ ...p, advance: adv, pending }, monthLabel, selectedMonth)} title="Download a worker-friendly payslip (PDF) with salary, overtime breakdown, dates and hours">
                     <Download size={12}/> PAYSLIP
                   </button>
-                  <button className="btn-primary sm" onClick={() => setPaidOpen(p.worker.id)}>
-                    <Check size={12}/> MARK PAID
-                  </button>
+                  {isPaid ? (
+                    <button className="btn-ghost sm" onClick={() => undoPaid(p.worker, paidInfo)}
+                      style={{ color: "#0f7a4a", borderColor: "#bfe6cf", background: "#eefaf2" }}
+                      title={`Paid ₹${paidInfo.amount.toLocaleString("en-IN")} · click to undo`}>
+                      <Check size={12}/> PAID · UNDO
+                    </button>
+                  ) : (
+                    <button className="btn-primary sm" onClick={() => setPaidOpen(p.worker.id)}>
+                      <Check size={12}/> MARK PAID
+                    </button>
+                  )}
                 </div>
               </div>
 
