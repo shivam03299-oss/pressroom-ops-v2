@@ -18375,6 +18375,15 @@ function BulkOrders({ isAdmin, profile }) {
     const { error } = await supabase.from("bulk_order_items").update({ status }).eq("id", itemId);
     if (error) { setErr(error.message); load(); }
   };
+  // Team logs how many pieces of a line are done; clamp to [0, ordered qty].
+  const setItemDone = async (item, raw) => {
+    const qty = Number(item.qty) || 0;
+    const done = Math.max(0, Math.min(qty, Math.round(Number(String(raw).replace(/[^0-9]/g, "")) || 0)));
+    const status = qty > 0 && done >= qty ? "done" : done > 0 ? "in_production" : "pending";
+    setItems((prev) => prev.map((it) => (it.id === item.id ? { ...it, done_qty: done, status } : it)));
+    const { error } = await supabase.from("bulk_order_items").update({ done_qty: done, status }).eq("id", item.id);
+    if (error) { setErr(error.message); load(); }
+  };
 
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -18395,6 +18404,13 @@ function BulkOrders({ isAdmin, profile }) {
     }
     return s;
   }, [orders]);
+
+  // Production progress in pieces (team logs done; we check).
+  const pcs = useMemo(() => {
+    let done = 0, total = 0;
+    for (const it of items) { const q = it.qty || 0; total += q; done += Math.min(it.done_qty || 0, q); }
+    return { done, total, pending: Math.max(0, total - done) };
+  }, [items]);
 
   return (
     <div className="bko">
@@ -18429,6 +18445,26 @@ function BulkOrders({ isAdmin, profile }) {
         .bko-prev{background:#fff;border:1px solid #cdd9ff;border-radius:12px;padding:14px;margin:12px 0}
         .bko-prev h4{margin:0 0 4px;font-size:15px}
         .bko-empty{text-align:center;color:#999;padding:40px 10px;border:1px dashed #ddd;border-radius:12px;background:#fafafa}
+        .bko-cards{display:flex;flex-direction:column;gap:12px}
+        .bko-card{background:#fff;border:1px solid var(--line,#eee);border-radius:14px;padding:14px 16px}
+        .bko-card-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+        .bko-brand{margin-left:8px;font-size:10.5px;font-weight:700;letter-spacing:.03em;color:#1d4ed8;background:#eaf1ff;border:1px solid #c7d9ff;border-radius:999px;padding:2px 8px;vertical-align:middle}
+        .bko-card-act{display:flex;align-items:center;gap:8px;flex:0 0 auto}
+        .bko-card-prog{display:flex;align-items:center;gap:12px;margin-top:12px}
+        .bko-bar{flex:1;height:8px;background:#eef0f2;border-radius:99px;overflow:hidden}
+        .bko-bar-fill{height:100%;border-radius:99px;transition:width .2s}
+        .bko-prog-n{font-size:12.5px;color:#555;white-space:nowrap}
+        .bko-prods{display:flex;flex-direction:column;gap:8px;margin-top:12px;border-top:1px solid #f1f1f1;padding-top:12px}
+        .bko-prod{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#fafafa;border:1px solid #eee;border-radius:10px;padding:9px 12px}
+        .bko-prod.is-done{background:#f1faf4;border-color:#cdeadb}
+        .bko-prod-nm{font-size:13px;font-weight:600;color:#222;flex:1}
+        .bko-prod-log{display:flex;align-items:center;gap:14px;flex:0 0 auto}
+        .bko-ord{font-size:12px;color:#777;letter-spacing:.02em}
+        .bko-ord b{color:#222;font-size:13.5px}
+        .bko-doneinput{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;letter-spacing:.04em;color:#888;font-weight:600}
+        .bko-doneinput input{width:56px;padding:5px 7px;border:1px solid #ccd;border-radius:8px;font-size:14px;font-weight:700;text-align:center;color:#111}
+        .bko-done{font-size:12px;font-weight:700;color:#0f7a4a;white-space:nowrap}
+        .bko-left{font-size:11.5px;color:#b4540a;white-space:nowrap}
         @media(max-width:640px){
           .bko-stat{min-width:45%}
           .bko-table thead{display:none}
@@ -18499,69 +18535,76 @@ function BulkOrders({ isAdmin, profile }) {
 
       <div className="bko-stats">
         <div className="bko-stat"><div className="n">{(orders || []).length}</div><div className="l">Total orders</div></div>
-        <div className="bko-stat"><div className="n" style={{ color: bkoStat("pending").tone }}>{stats.pending + stats.in_production + stats.ready}</div><div className="l">Open</div></div>
-        <div className="bko-stat"><div className="n">{stats.qtyOpen.toLocaleString("en-IN")}</div><div className="l">Open pieces</div></div>
-        <div className="bko-stat"><div className="n">{bkoInr(stats.amtOpen)}</div><div className="l">Open value</div></div>
+        <div className="bko-stat"><div className="n" style={{ color: bkoStat("pending").tone }}>{stats.pending + stats.in_production + stats.ready}</div><div className="l">Open orders</div></div>
+        <div className="bko-stat"><div className="n" style={{ color: "#0f7a4a" }}>{pcs.done.toLocaleString("en-IN")}</div><div className="l">Pieces done</div></div>
+        <div className="bko-stat"><div className="n" style={{ color: "#b4540a" }}>{pcs.pending.toLocaleString("en-IN")}</div><div className="l">Pieces pending</div></div>
         <div className="bko-stat"><div className="n" style={{ color: bkoStat("completed").tone }}>{stats.completed}</div><div className="l">Completed</div></div>
       </div>
 
       {orders == null ? (
         <div className="bko-empty">Loading…</div>
       ) : shown.length === 0 ? (
-        <div className="bko-empty">{orders.length === 0 ? "No bulk orders yet. Upload an Excel/CSV to get started." : "No orders match this filter."}</div>
+        <div className="bko-empty">{orders.length === 0 ? "No bulk orders yet. Upload an Excel/CSV or PDF to get started." : "No orders match this filter."}</div>
       ) : (
-        <table className="bko-table">
-          <thead>
-            <tr><th>Order</th><th>Items</th><th className="bko-c">Qty</th><th className="bko-r">Amount</th><th>Due</th><th>Status</th><th></th></tr>
-          </thead>
-          <tbody>
-            {shown.map((o) => {
-              const its = itemsByOrder.get(o.id) || [];
-              const open = expanded.has(o.id);
-              const doneItems = its.filter((i) => (i.status || "pending") === "done").length;
-              const st = bkoStat(o.status);
-              return (
-                <tr key={o.id}>
-                  <td>
-                    <div className="bko-ref">{o.order_ref || o.buyer || "—"}</div>
-                    {o.order_ref && o.buyer ? <div className="bko-sub">{o.buyer}</div> : null}
-                    {o.brand ? <div className="bko-sub">{o.brand}</div> : null}
-                    {o.source_file ? <div className="bko-sub" style={{ opacity: .7 }}>{o.source_file}</div> : null}
-                  </td>
-                  <td>
-                    <div className="bko-sub">
-                      {its.length} line{its.length === 1 ? "" : "s"}
-                      {its.length ? <> · <strong style={{ color: doneItems === its.length ? "#0f7a4a" : "#b4540a" }}>{doneItems}/{its.length} done</strong></> : null}
-                      {its.length ? <span className="bko-link" style={{ marginLeft: 6 }} onClick={() => toggle(o.id)}>{open ? "hide" : "view"}</span> : null}
+        <div className="bko-cards">
+          {shown.map((o) => {
+            const its = itemsByOrder.get(o.id) || [];
+            const open = expanded.has(o.id);
+            const st = bkoStat(o.status);
+            const totalPcs = its.reduce((s, i) => s + (i.qty || 0), 0) || o.total_qty || 0;
+            const donePcs = its.reduce((s, i) => s + Math.min(i.done_qty || 0, i.qty || 0), 0);
+            const pct = totalPcs ? Math.round((donePcs / totalPcs) * 100) : 0;
+            return (
+              <div key={o.id} className="bko-card">
+                <div className="bko-card-top">
+                  <div className="bko-card-id">
+                    <div className="bko-ref">
+                      {o.order_ref || o.buyer || "—"}
+                      {o.brand ? <span className="bko-brand">{o.brand}</span> : null}
                     </div>
-                    {open && <div className="bko-items">{its.map((it) => {
-                      const ist = bkoItemStat(it.status || "pending");
-                      return (
-                        <div key={it.id} className="it">
-                          <span className="bko-it-nm">{it.product || "—"}{it.size ? ` · ${it.size}` : ""} <span style={{ color: "#999" }}>× {it.qty}{it.amount ? ` · ${bkoInr(it.amount)}` : ""}</span></span>
-                          <select className="bko-isel" value={it.status || "pending"} onChange={(e) => setItemStatus(it.id, e.target.value)}
-                            style={{ color: ist.tone, background: ist.bg, borderColor: ist.bg }}>
-                            {BKO_ITEM_STATUS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-                          </select>
-                        </div>
-                      );
-                    })}</div>}
-                  </td>
-                  <td className="bko-c">{(o.total_qty || 0).toLocaleString("en-IN")}</td>
-                  <td className="bko-r">{o.total_amount ? bkoInr(o.total_amount) : "—"}</td>
-                  <td>{o.due_date || "—"}</td>
-                  <td>
+                    <div className="bko-sub">
+                      {[o.order_ref && o.buyer ? o.buyer : null, `${its.length} product${its.length === 1 ? "" : "s"}`, `${totalPcs.toLocaleString("en-IN")} pcs`, o.due_date ? `due ${o.due_date}` : null].filter(Boolean).join(" · ")}
+                    </div>
+                  </div>
+                  <div className="bko-card-act">
                     <select className="bko-sel" value={o.status} onChange={(e) => setStatus(o.id, e.target.value)}
                       style={{ color: st.tone, background: st.bg, borderColor: st.bg }}>
                       {BKO_STATUS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
                     </select>
-                  </td>
-                  <td><button className="bko-del" onClick={() => remove(o)} title="Delete order"><Trash2 size={15} /></button></td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    <button className="bko-del" onClick={() => remove(o)} title="Delete order"><Trash2 size={15} /></button>
+                  </div>
+                </div>
+                <div className="bko-card-prog">
+                  <div className="bko-bar"><div className="bko-bar-fill" style={{ width: pct + "%", background: pct >= 100 ? "#0f7a4a" : "#2563eb" }} /></div>
+                  <div className="bko-prog-n"><strong style={{ color: pct >= 100 ? "#0f7a4a" : "#111" }}>{donePcs}</strong> / {totalPcs} done · {pct}%</div>
+                  <span className="bko-link" onClick={() => toggle(o.id)}>{open ? "hide" : "log / view"}</span>
+                </div>
+                {open && (
+                  <div className="bko-prods">
+                    {its.map((it) => {
+                      const q = it.qty || 0;
+                      const dq = Math.min(it.done_qty || 0, q);
+                      const isDone = q > 0 && dq >= q;
+                      return (
+                        <div key={it.id} className={"bko-prod" + (isDone ? " is-done" : "")}>
+                          <div className="bko-prod-nm">{it.product || "—"}{it.size ? ` · ${it.size}` : ""}</div>
+                          <div className="bko-prod-log">
+                            <span className="bko-ord">ORD <b>{q}</b></span>
+                            <label className="bko-doneinput">DONE
+                              <input type="number" min="0" max={q || undefined} value={it.done_qty || 0}
+                                onChange={(e) => setItemDone(it, e.target.value)} onFocus={(e) => e.target.select()} />
+                            </label>
+                            {isDone ? <span className="bko-done">✓ done</span> : <span className="bko-left">{q - dq} to go</span>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
     </div>
   );
