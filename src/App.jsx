@@ -7,7 +7,7 @@ import {
   Calendar, ChevronRight, Activity, MapPin, List, Wallet, Truck, BarChart3, RotateCcw, Send,
   Lock, Loader2, Sun, Moon, RefreshCw, ExternalLink, MapPinned, ChevronDown, Download, Upload, Zap,
   Copy, MessageSquare, CheckCircle2, Bell, Phone, Mail, Sparkles, ArrowRight, Tag, ClipboardCopy, FileText,
-  CreditCard, ShieldCheck, Home
+  CreditCard, ShieldCheck, Home, Menu
 } from "lucide-react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, BarChart, Bar, Cell, PieChart, Pie } from "recharts";
 import { supabase, fetchAll, insertRow, updateRow, deleteRow, subscribe, signIn, signOut, getSession, getProfile, fetchTenant, fetchShopifyOrders, syncShopifyOrders, updatePodStatus, listLabelBatches, listAllLabelBatchesAdmin, listLabelLines, listRtoConsumedRefs, updateLabelBatchStatus, signLabelFileUrl, listTenantsMap, listOrderInvoices, listRechargeInvoices, trackingUrl, LABEL_STATUS, LABEL_STATUS_FLOW, productionLinePrice, pieceBasePrice, pieceCostInclGst, parseOrdersCsv, packLabelLine, packLabelLineRef, packBatch, getWalletBalance, logNotification, listNotifications, listAllCatalogProductsAdmin, saveCatalogProduct, setCatalogProductPublished, setCatalogProductSoldOut, deleteCatalogProduct, uploadCatalogImage, slugifyProductName, CATALOG_FAMILIES, listEnquiries, updateEnquiry, createCashfreePaymentLink, uploadDesignFile, saveClientProducts, setShipmentManualAwb, parseBankStatementPdf, saveBankTransactions, LEDGER_BRANDS, LEDGER_CATS, fetchLedgerMonth, addLedgerEntry, updateLedgerEntry, deleteLedgerEntry, fetchMonthClose, saveMonthClose, getEmployeeProfile, saveEmployeeProfile, uploadEmployeeDoc, signEmployeeDoc, listEmployeeProfilesAdmin, listAllTickets, addTicketMessage, setTicketStatus, chargesStandardShipping, shippingBase } from "./supabase.js";
@@ -1356,6 +1356,7 @@ function AuthenticatedApp({ profile, userEmail }) {
     return ADMIN_PAGE_IDS.has(seg) ? seg : defaultPage;
   }, [defaultPage]);
   const [page, setPageState] = useState(readPageFromUrl);
+  const [navOpen, setNavOpen] = useState(false); // mobile sidebar drawer
   // Navigate: swap the page AND the URL so refresh/back/forward work.
   const setPage = useCallback((next) => {
     setPageState(next);
@@ -1530,11 +1531,12 @@ function AuthenticatedApp({ profile, userEmail }) {
   const pagesWithDateBar = new Set(["dashboard", "attendance", "production", "pnl", "insights"]);
 
   return (
-    <div className="app">
+    <div className={`app${navOpen ? " nav-open" : ""}`}>
       <style>{css}</style>
-      <Sidebar page={page} setPage={setPage} isAdmin={isAdmin} isFounder={isFounder} profile={profile} />
+      <div className="nav-backdrop" onClick={() => setNavOpen(false)} />
+      <Sidebar page={page} setPage={setPage} isAdmin={isAdmin} isFounder={isFounder} profile={profile} open={navOpen} onNav={() => setNavOpen(false)} />
       <div className="main">
-        <TopBar data={data} profile={profile} theme={theme} setTheme={setTheme} />
+        <TopBar data={data} profile={profile} theme={theme} setTheme={setTheme} onMenu={() => setNavOpen(o => !o)} />
         <div className="page">
           {error && <div className="geo-alert geo-alert-err"><AlertTriangle size={14}/> {error}</div>}
           {pagesWithDateBar.has(page) && <DateRangeBar range={range} setRange={setRange} />}
@@ -1601,7 +1603,7 @@ function AdminConnectStore() {
 // ═══════════════════════════════════════════════════════════════════
 // LAYOUT: SIDEBAR + TOPBAR
 // ═══════════════════════════════════════════════════════════════════
-function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
+function Sidebar({ page, setPage, isAdmin, isFounder, profile, open, onNav }) {
   const allNav = [
     { id: "dashboard",  label: "Dashboard",       icon: LayoutDashboard, admin: false },
     { id: "attendance", label: "Attendance",      icon: Users,           admin: false },
@@ -1647,7 +1649,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
     return true;
   });
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar${open ? " open" : ""}`}>
       <div className="logo">
         <img className="logo-img logo-img-dark" src="/aviva-logo-white.png" alt="Aviva International" />
         <img className="logo-img logo-img-light" src="/aviva-logo-black.png" alt="Aviva International" />
@@ -1656,7 +1658,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
         {nav.map(n => {
           const Icon = n.icon;
           return (
-            <button key={n.id} className={`nav-item ${page === n.id ? "active" : ""}`} onClick={() => setPage(n.id)}>
+            <button key={n.id} className={`nav-item ${page === n.id ? "active" : ""}`} onClick={() => { setPage(n.id); onNav && onNav(); }}>
               <Icon size={15} />
               <span>{n.label}</span>
               {page === n.id && <ChevronRight size={12} className="nav-chev" />}
@@ -1680,7 +1682,7 @@ function Sidebar({ page, setPage, isAdmin, isFounder, profile }) {
   );
 }
 
-function TopBar({ data, theme, setTheme, profile }) {
+function TopBar({ data, theme, setTheme, profile, onMenu }) {
   const presentToday = new Set(
     data.attendance
       .filter(a => !a.punchOut && a.status !== "leave" && (a.date === today() || a.date === yesterday()))
@@ -1691,6 +1693,7 @@ function TopBar({ data, theme, setTheme, profile }) {
   return (
     <header className={`topbar${hidden ? " is-hidden" : ""}${scrolled ? " is-scrolled" : ""}`}>
       <div className="topbar-left">
+        <button className="nav-toggle" onClick={onMenu} aria-label="Open menu"><Menu size={18} /></button>
         <a href="/" className="topbar-logo" aria-label="Aviva International" title="Aviva International home">
           <img src={theme === "light" ? "/aviva-wordmark-black.png" : "/aviva-wordmark-white.png"} alt="Aviva International" height="22" />
         </a>
@@ -23231,6 +23234,37 @@ html, body { -webkit-tap-highlight-color: transparent; }
 .ptd-prodcell-ph { width: 30px; height: 30px; border-radius: 6px; border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; color: var(--text-muted); flex: 0 0 auto; }
 .ptd-prodcell .nm { font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.3; }
 .ptd-prodcell .sub { font-size: 10px; color: var(--text-muted); margin-top: 1px; }
+
+/* ═══ MOBILE SHELL (off-canvas sidebar + global spacing) ═══ */
+.nav-toggle { display: none; align-items: center; justify-content: center; width: 34px; height: 34px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-panel); color: var(--text); cursor: pointer; flex: 0 0 auto; }
+.nav-backdrop { display: none; }
+@media (max-width: 820px) {
+  .app { grid-template-columns: 1fr; }
+  .sidebar {
+    position: fixed; left: 0; top: 0; z-index: 210;
+    width: 248px; max-width: 84vw; height: 100dvh;
+    transform: translateX(-100%);
+    transition: transform .28s cubic-bezier(.4,0,.2,1);
+    box-shadow: 0 0 44px rgba(0,0,0,.45);
+  }
+  .sidebar.open { transform: translateX(0); }
+  .nav-backdrop { display: block; position: fixed; inset: 0; z-index: 200; background: rgba(0,0,0,.45); opacity: 0; pointer-events: none; transition: opacity .2s; }
+  .app.nav-open .nav-backdrop { opacity: 1; pointer-events: auto; }
+  .nav-toggle { display: inline-flex; }
+  .topbar { padding: 10px 14px; }
+  .topbar-left { gap: 10px; }
+  .topbar-right { gap: 10px; }
+  .page { padding: 16px 12px; }
+  .date-chip { display: none; }
+  /* shared primitives that commonly overflow on phones */
+  .kpi-grid { gap: 8px; }
+  .panel { border-radius: 12px; }
+  table { font-size: 12px; }
+}
+@media (max-width: 420px) {
+  .page { padding: 12px 10px; }
+  .kpi-grid { grid-template-columns: repeat(2, 1fr) !important; }
+}
 `;
 
 
