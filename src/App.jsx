@@ -6377,23 +6377,32 @@ function Payroll({ data, update, refresh }) {
     });
   }, [data.workers, data.attendance, selectedMonth, salRates]);
 
+  // Aviva payout totals EXCLUDE Hashway-funded workers (their salary isn't an
+  // Aviva cost). Their money is tallied separately as hashwayBase/hashwayPayable.
+  // Activity stats (OT minutes, Sundays, leave days) still count everyone.
   const totals = useMemo(() => {
     return payrollData.reduce((acc, p) => {
+      acc.otMin += p.totalOtMin;        // weekday OT minutes only
+      acc.sundays += p.sundaysWorked;
+      acc.leaveDays += p.leaveDays;
+      if (HASHWAY_PAID_WORKERS.has(p.worker.id)) {
+        acc.hashwayBase += p.base;
+        acc.hashwayPayable += p.payable;
+        return acc;
+      }
       acc.base += p.base;
       acc.ot += p.otAmount;
       acc.payable += p.payable;
       acc.accruedPayable += p.accruedPayable;
-      acc.otMin += p.totalOtMin;        // weekday OT minutes only
-      acc.sundays += p.sundaysWorked;
       acc.sundayPay += p.sundayPay;
-      acc.leaveDays += p.leaveDays;
       acc.leaveDeduction += p.leaveDeduction;
       return acc;
-    }, { base: 0, ot: 0, payable: 0, accruedPayable: 0, otMin: 0, sundays: 0, sundayPay: 0, leaveDays: 0, leaveDeduction: 0 });
+    }, { base: 0, ot: 0, payable: 0, accruedPayable: 0, otMin: 0, sundays: 0, sundayPay: 0, leaveDays: 0, leaveDeduction: 0, hashwayBase: 0, hashwayPayable: 0 });
   }, [payrollData]);
 
+  // Aviva advances only (Hashway-funded workers excluded from the payout tally).
   const totalAdvance = useMemo(
-    () => payrollData.reduce((s, p) => s + (advances[p.worker.id] || 0), 0),
+    () => payrollData.reduce((s, p) => HASHWAY_PAID_WORKERS.has(p.worker.id) ? s : s + (advances[p.worker.id] || 0), 0),
     [payrollData, advances]
   );
   const totalPending = totals.payable - totalAdvance;
@@ -6472,7 +6481,7 @@ function Payroll({ data, update, refresh }) {
         <div className="pt-card">
           <div className="pt-label">BASE PAYABLE</div>
           <div className="pt-val">₹{totals.base.toLocaleString("en-IN")}</div>
-          <div className="pt-sub">sum of monthly salaries</div>
+          <div className="pt-sub">Aviva-funded salaries{totals.hashwayPayable > 0 ? " (excl. Hashway)" : ""}</div>
         </div>
         <div className="pt-card">
           <div className="pt-label">EXTRAS PAYABLE</div>
@@ -6487,6 +6496,13 @@ function Payroll({ data, update, refresh }) {
             <div className="pt-label">ADVANCES PAID</div>
             <div className="pt-val">−₹{totalAdvance.toLocaleString("en-IN")}</div>
             <div className="pt-sub">already given this month</div>
+          </div>
+        )}
+        {totals.hashwayPayable > 0 && (
+          <div className="pt-card">
+            <div className="pt-label">PAID BY HASHWAY</div>
+            <div className="pt-val" style={{ color: "#1d4ed8" }}>₹{totals.hashwayPayable.toLocaleString("en-IN")}</div>
+            <div className="pt-sub">funded by Hashway · not in Aviva totals</div>
           </div>
         )}
         {isCurrentMonth && (
