@@ -834,27 +834,23 @@ async function exportPackingSlips(orders, imageFor, onProgress) {
     if (list.length > 1) notes.push("SAME CUSTOMER, PACK TOGETHER");
     if (notes.length) { const t = notes.join("  |  "); fit(t, 9, W - 2 * m, 5); pdf.setTextColor(200, 30, 30); pdf.text(t, m, m + 74); pdf.setTextColor(0); }
     pdf.setDrawColor(209, 213, 219); pdf.line(m, m + 82, W - m, m + 82);
-    const top = m + 90, bottom = H - m;
-    if (lines.length === 1) {
-      const l = lines[0];
-      await drawImg(l.title, m, top, W - 2 * m, bottom - 120 - top);
-      pdf.line(m, bottom - 112, W - m, bottom - 112);
-      font(10); pdf.text("Product", m, bottom - 96);
-      font(15, true); pdf.text(pdf.splitTextToSize(clean(l.title), W - 2 * m).slice(0, 2), m, bottom - 78);
-      font(10); pdf.text("Size", m, bottom - 34); pdf.text("Qty", W / 2, bottom - 34);
-      fit(String(l.size || "-"), 30, W / 2 - m - 10, 12); pdf.text(String(l.size || "-"), m, bottom - 4);
-      font(30, true); pdf.text(String(l.qty), W / 2, bottom - 4);
-    } else {
-      const rh = Math.min(130, (bottom - top) / Math.max(1, lines.length)), th = rh - 10;
-      for (let k = 0; k < lines.length; k++) {
-        const l = lines[k], y = top + k * rh, tx = m + th + 12, tw = W - m - tx;
-        await drawImg(l.title, m, y + 5, th, th);
-        font(Math.min(12, rh / 5), true); pdf.text(pdf.splitTextToSize(clean(l.title), tw).slice(0, 2), tx, y + Math.min(20, rh / 4));
-        const fs = Math.min(24, Math.max(10, rh / 5));
-        font(Math.min(9, rh / 7)); pdf.text("Size", tx, y + rh - fs - 12); pdf.text("Qty", tx + tw * 0.55, y + rh - fs - 12);
-        fit(String(l.size || "-"), fs, tw * 0.5, 8); pdf.text(String(l.size || "-"), tx, y + rh - 8);
-        font(fs, true); pdf.text(String(l.qty), tx + tw * 0.55, y + rh - 8);
-      }
+    // Compact item list up top, then a big product mockup filling the lower ~half.
+    const sizeX = W - m - 96;
+    let iy = m + 98;
+    font(9); pdf.setTextColor(120);
+    pdf.text("ITEM", m, iy); pdf.text("SIZE", sizeX, iy); pdf.text("QTY", W - m, iy, { align: "right" });
+    pdf.setTextColor(0); iy += 4; pdf.setDrawColor(228, 228, 228); pdf.line(m, iy, W - m, iy); iy += 16;
+    for (const l of lines) {
+      font(12, true); pdf.text(pdf.splitTextToSize(clean(l.title), sizeX - m - 8).slice(0, 1), m, iy);
+      font(12, false); pdf.text(String(l.size || "-"), sizeX, iy);
+      font(13, true); pdf.text(String(l.qty), W - m, iy, { align: "right" });
+      iy += 17;
+    }
+    const blockTop = Math.max(iy + 10, H * 0.46), blockBottom = H - m;
+    const blockH = blockBottom - blockTop, blockW = W - 2 * m;
+    const n = Math.max(1, lines.length), cw = blockW / n;
+    for (let k = 0; k < lines.length; k++) {
+      await drawImg(lines[k].title, m + cw * k + 4, blockTop, cw - 8, blockH);
     }
   }
   const brand = new Set(orders.map((o) => o.brand)).size > 1 ? "All" : orders[0]?.brand === "nothing" ? "Nothing" : "Hashway";
