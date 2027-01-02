@@ -18132,32 +18132,70 @@ function BulkOrders({ isAdmin, profile }) {
     return m;
   }, [items]);
 
-  // ── Parse an uploaded Excel/CSV into a preview ──────────────────────────
+  // ── Parse an uploaded Excel / CSV / PDF into a preview ──────────────────
+  // CC PFIs and manufacturing invoices (StreetGen / Tenzen / Culture Circle)
+  // come as either a spreadsheet or a PDF. Both are reduced to array-of-arrays
+  // rows and fed through the same header-detect + column-map parser.
   const onFile = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
     setBusy(true); setErr(null);
     try {
-      const XLSX = await import("xlsx");
-      const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: "array", cellDates: true });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", blankrows: false });
-      if (!aoa.length) throw new Error("The sheet is empty.");
-      // Find the header row: the first row where ≥2 cells map to known fields.
+      const nameL = (file.name || "").toLowerCase();
+      const isPdf = nameL.endsWith(".pdf") || file.type === "application/pdf";
+      let aoa = [];       // one inner array per row
+      let fullText = "";  // all text, for PDF invoice-header detection
+      if (isPdf) {
+        const pdfjs = await import("pdfjs-dist");
+        const workerUrlMod = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+        pdfjs.GlobalWorkerOptions.workerSrc = workerUrlMod.default;
+        const buf = await file.arrayBuffer();
+        const doc = await pdfjs.getDocument({ data: buf, isEvalSupported: false }).promise;
+        const textParts = [];
+        for (let p = 1; p <= doc.numPages; p++) {
+          const page = await doc.getPage(p);
+          const content = await page.getTextContent();
+          const byY = new Map();
+          for (const it of content.items) {
+            if (!it.str) continue;
+            const y = Math.round(it.transform[5]);      // group by baseline (row)
+            if (!byY.has(y)) byY.set(y, []);
+            byY.get(y).push({ x: it.transform[4], str: it.str.trim() });
+          }
+          const sorted = [...byY.entries()].sort((a, b) => b[0] - a[0]); // top→bottom
+          for (const [, cells] of sorted) {
+            cells.sort((a, b) => a.x - b.x);                              // left→right
+            const arr = cells.map((c) => c.str).filter(Boolean);
+            if (!arr.length) continue;
+            aoa.push(arr);
+            textParts.push(arr.join(" "));
+          }
+        }
+        fullText = textParts.join("\n");
+      } else {
+        const XLSX = await import("xlsx");
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: "array", cellDates: true });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "", blankrows: false });
+      }
+      if (!aoa.length) throw new Error("The file looks empty — no rows found.");
+
+      // Header row = the row with the most recognised item columns.
       let hdrRow = 0, best = 0;
-      for (let i = 0; i < Math.min(aoa.length, 15); i++) {
-        const hits = aoa[i].filter((c) => bkoField(c)).length;
+      for (let i = 0; i < Math.min(aoa.length, 30); i++) {
+        const hits = (aoa[i] || []).filter((c) => bkoField(c)).length;
         if (hits > best) { best = hits; hdrRow = i; }
       }
-      if (best < 1) throw new Error("Couldn't find recognisable columns (buyer, product, qty…). Check the sheet's header row.");
-      const headerCells = aoa[hdrRow];
+      if (best < 1) throw new Error("Couldn't find item columns (product, qty, rate/amount…). " + (isPdf ? "This PDF may be scanned/image-only or an unusual layout — send me a sample and I'll tune the parser." : "Check the header row."));
       const colMap = {};
-      headerCells.forEach((h, idx) => { const f = bkoField(h); if (f && colMap[f] == null) colMap[f] = idx; });
+      (aoa[hdrRow] || []).forEach((h, idx) => { const f = bkoField(h); if (f && colMap[f] == null) colMap[f] = idx; });
       const get = (row, f) => (colMap[f] != null ? row[colMap[f]] : "");
 
-      // Build line rows, then group into orders.
+      // Drop tax / total / bank / summary lines that aren't real items.
+      const SKIP = /^(sub\s*total|total|grand\s*total|c?gst|sgst|igst|u?tgst|tax|discount|round(ing)?|amount|balance|advance|shipping|freight|packing|insurance|hsn|in words|terms|bank|upi|ifsc|declaration|note)\b/i;
+
       const lineRows = [];
       for (let i = hdrRow + 1; i < aoa.length; i++) {
         const row = aoa[i];
@@ -18169,29 +18207,41 @@ function BulkOrders({ isAdmin, profile }) {
         const rate = bkoNum(get(row, "rate"));
         let amount = bkoNum(get(row, "amount"));
         if (!amount && qty && rate) amount = qty * rate;
-        if (!product && !buyer && !ref && !qty) continue; // junk row
+        if (product && SKIP.test(product)) continue;       // tax / total / bank lines
+        if (isPdf) { if (!product || qty <= 0) continue; }  // invoice: keep real items only
+        else if (!product && !buyer && !ref && !qty) continue;
         lineRows.push({
           order_ref: ref, buyer, brand: String(get(row, "brand") || "").trim(),
           product, size: String(get(row, "size") || "").trim(),
           qty, rate, amount, due_date: bkoDate(get(row, "due_date")),
         });
       }
-      if (!lineRows.length) throw new Error("No data rows found under the header.");
+      if (!lineRows.length) throw new Error(isPdf ? "Found the table header but no item rows under it — send me this PDF and I'll tune the parser." : "No data rows found under the header.");
 
-      // Grouping: by order_ref when present; empty-ref rows attach to the
-      // order above (merged-cell PFI sheets); otherwise each row is its own order.
+      // Invoice-level header (PDF): buyer / ref / brand usually sit above the table.
+      const scan = (re) => { const m = fullText.match(re); return m ? (m[1] || m[0]).trim() : ""; };
+      const docBrand = /street\s*gen/i.test(fullText) ? "StreetGen"
+        : /tenzen/i.test(fullText) ? "Tenzen"
+        : /culture\s*-?\s*circle/i.test(fullText) ? "Culture Circle" : "";
+      const docRef = scan(/(?:proforma|pfi|invoice|bill|order)\s*(?:no\.?|number|#|:)\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-\/]{1,24})/i);
+      const docBuyer = scan(/(?:bill(?:ed)?\s*to|buyer|consignee|sold\s*to|customer)\s*[:\-]?\s*([A-Za-z0-9][^\n,]{2,60})/i);
+
+      // Grouping: PDF = one invoice → one order. Sheets group by ref (empty-ref
+      // rows attach to the order above — merged-cell PFI sheets) else one per row.
       const hasRef = colMap.order_ref != null;
       const grouped = [];
       const byKey = new Map();
       let lastKey = null;
       lineRows.forEach((r, idx) => {
         let key;
-        if (hasRef) key = r.order_ref || lastKey || "row-" + idx;
+        if (isPdf) key = "doc";
+        else if (hasRef) key = r.order_ref || lastKey || "row-" + idx;
         else key = r.buyer ? "buyer:" + r.buyer + ":" + (r.due_date || "") : "row-" + idx;
         lastKey = key;
         let g = byKey.get(key);
         if (!g) {
-          g = { order_ref: r.order_ref, buyer: r.buyer, brand: r.brand, due_date: r.due_date, items: [] };
+          g = { order_ref: r.order_ref || (isPdf ? docRef : ""), buyer: r.buyer || (isPdf ? docBuyer : ""),
+            brand: r.brand || (isPdf ? docBrand : ""), due_date: r.due_date, items: [] };
           byKey.set(key, g); grouped.push(g);
         }
         if (r.buyer && !g.buyer) g.buyer = r.buyer;
@@ -18203,7 +18253,7 @@ function BulkOrders({ isAdmin, profile }) {
         g.total_qty = g.items.reduce((s, it) => s + (it.qty || 0), 0);
         g.total_amount = g.items.reduce((s, it) => s + (it.amount || 0), 0);
       });
-      setPreview({ fileName: file.name, orders: grouped, fields: Object.keys(colMap) });
+      setPreview({ fileName: file.name, orders: grouped, fields: Object.keys(colMap), isPdf, rawText: isPdf ? fullText : "" });
     } catch (e) {
       setErr(e.message || String(e));
     } finally { setBusy(false); }
@@ -18311,12 +18361,12 @@ function BulkOrders({ isAdmin, profile }) {
           .bko-table td.bko-c,.bko-table td.bko-r{text-align:left}
         }
       `}</style>
-      <PageHeader title="Bulk Orders" sub="wholesale / PFI orders · upload Excel · track Pending → In Production → Ready → Completed" />
+      <PageHeader title="Bulk Orders" sub="CC PFI & manufacturing invoices (StreetGen · Tenzen · Culture Circle) · upload Excel or PDF · track Pending → In Production → Ready → Completed" />
 
       <div className="bko-bar">
         <label className="bko-btn" style={{ cursor: busy ? "wait" : "pointer" }}>
-          {busy ? <Loader2 size={15} className="spin" /> : <Upload size={15} />} Upload Excel / CSV
-          <input type="file" accept=".xlsx,.xls,.csv" onChange={onFile} disabled={busy} style={{ display: "none" }} />
+          {busy ? <Loader2 size={15} className="spin" /> : <Upload size={15} />} Upload Excel / PDF
+          <input type="file" accept=".xlsx,.xls,.csv,.pdf" onChange={onFile} disabled={busy} style={{ display: "none" }} />
         </label>
         <div className="bko-chips">
           <span className={"bko-chip" + (filter === "all" ? " on" : "")} onClick={() => setFilter("all")}>All</span>
@@ -18357,6 +18407,12 @@ function BulkOrders({ isAdmin, profile }) {
             </tbody>
           </table>
           {preview.orders.length > 50 && <div className="bko-sub">…and {preview.orders.length - 50} more (all will be imported).</div>}
+          {preview.isPdf && preview.rawText ? (
+            <details style={{ marginTop: 6 }}>
+              <summary className="bko-link">Show raw extracted text (verify the parse)</summary>
+              <pre style={{ whiteSpace: "pre-wrap", fontSize: 11, color: "#666", maxHeight: 220, overflow: "auto", background: "#fafafa", border: "1px solid #eee", borderRadius: 8, padding: 10, marginTop: 6 }}>{preview.rawText.slice(0, 6000)}</pre>
+            </details>
+          ) : null}
           <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
             <button className="bko-btn" onClick={confirmImport} disabled={busy}>{busy ? <Loader2 size={15} className="spin" /> : <CheckCircle2 size={15} />} Import {preview.orders.length} orders</button>
             <button className="bko-btn ghost" onClick={() => setPreview(null)} disabled={busy}><X size={15} /> Cancel</button>
